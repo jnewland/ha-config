@@ -7,16 +7,24 @@
     "openplantbook",
     "integration",
     "statistics",
-    "utility_meter"
+    "utility_meter",
+    "frontend",
+    "lovelace",
+    "local_todo"
+  ],
+  "categories": [
+    "garden_plants"
   ],
   "codeowners": [
     "@Olen"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/Olen/homeassistant-plant/",
-  "issue_tracker": "https://github.com/Olen/homeassistant-plant/issues",
-  "requirements": [
-    "async-timeout>=4.0.2"
+  "dependencies": [
+    "http"
   ],
-  "version": "2026.9.0"
+  "documentation": "https://github.com/Olen/homeassistant-plant/",
+  "integration_type": "device",
+  "issue_tracker": "https://github.com/Olen/homeassistant-plant/issues",
+  "requirements": [],
+  "version": "2026.11.2"
 }

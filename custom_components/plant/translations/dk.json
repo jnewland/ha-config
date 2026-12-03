@@ -37,6 +37,26 @@
       },
       "vpd": {
         "name": "Damptryksdeficit"
+      },
+      "next_watering": {
+        "name": "Næste vanding"
+      },
+      "plants_needing_attention": {
+        "name": "Planter der kræver pleje",
+        "state_attributes": {
+          "plants": {
+            "name": "Planter"
+          }
+        }
+      },
+      "tasks_needing_attention": {
+        "name": "Opgaver der venter"
+      },
+      "overdue_tasks": {
+        "name": "Forfaldne opgaver"
+      },
+      "plants_with_problem": {
+        "name": "Planter med et problem"
       }
     },
     "number": {
@@ -99,6 +119,66 @@
       }
     }
   },
+  "entity_component": {
+    "plant": {
+      "state_attributes": {
+        "species": {
+          "name": "Art"
+        },
+        "species_original": {
+          "name": "Oprindelig art"
+        },
+        "problems": {
+          "name": "Problemer"
+        },
+        "moisture_status": {
+          "name": "Status for jordfugtighed"
+        },
+        "temperature_status": {
+          "name": "Status for temperatur"
+        },
+        "conductivity_status": {
+          "name": "Status for ledningsevne"
+        },
+        "illuminance_status": {
+          "name": "Status for belysning"
+        },
+        "humidity_status": {
+          "name": "Status for luftfugtighed"
+        },
+        "co2_status": {
+          "name": "Status for CO2"
+        },
+        "soil_temperature_status": {
+          "name": "Status for jordtemperatur"
+        },
+        "dli_status": {
+          "name": "Status for DLI"
+        },
+        "vpd_status": {
+          "name": "Status for VPD"
+        },
+        "care_todo_list": {
+          "name": "Pleje-opgaveliste"
+        },
+        "care_watering": {
+          "name": "Vanding"
+        },
+        "care_sunlight": {
+          "name": "Sollys"
+        },
+        "care_soil": {
+          "name": "Jord"
+        },
+        "care_pruning": {
+          "name": "Beskæring"
+        },
+        "care_fertilization": {
+          "name": "Gødning"
+        }
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -127,6 +207,7 @@
         "title": "Vælg sensorer",
         "description": "Alle sensorer er valgfrie. Sensorer kan også tilføjes eller ændres senere.",
         "data": {
+          "source_device": "Udfyld sensorer fra enhed",
           "temperature_sensor": "Temperatursensor",
           "moisture_sensor": "Jordfugtighedssensor",
           "conductivity_sensor": "Ledningsevnesensor",
@@ -134,6 +215,9 @@
           "humidity_sensor": "Luftfugtighedssensor",
           "co2_sensor": "CO2-sensor",
           "soil_temperature_sensor": "Jordtemperatursensor"
+        },
+        "data_description": {
+          "source_device": "Vælg en enhed, f.eks. en jordsensor, og send formularen for at udfylde felterne nedenfor ud fra dens entiteter. Formularen åbner igen, så du kan gennemse dem, før du fortsætter; felter, du allerede har udfyldt, bevares."
         }
       },
       "limits": {
@@ -159,6 +243,9 @@
           "entity_picture": "Billed-URL"
         }
       }
+    },
+    "abort": {
+      "already_configured": "Planteoversigten er allerede sat op."
     }
   },
   "options": {
@@ -190,12 +277,19 @@
           "co2_trigger": "Brug CO2 som problemudløser",
           "soil_temperature_trigger": "Brug jordtemperatur som problemudløser",
           "vpd_trigger": "Brug VPD som problemudløser"
+        },
+        "data_description": {
+          "moisture_trigger": "Bestemmer også vandingsopgaver: afkrydset åbner og lukker fugtsensoren dem; ikke afkrydset følger vanding vandingsintervallet.",
+          "conductivity_trigger": "Bestemmer også gødningsopgaver: afkrydset åbner og lukker ledningsevnesensoren dem; ikke afkrydset følger gødning gødningsintervallet.",
+          "illuminance_trigger": "Lysproblemer markerer også rækken Lys & jord på plantepleje-kortet.",
+          "dli_trigger": "Lysproblemer markerer også rækken Lys & jord på plantepleje-kortet."
         }
       },
       "replace_sensor": {
         "title": "Erstat sensorer",
         "description": "Replace external sensors for **{plant_name}**. Clear a field to remove that sensor.",
         "data": {
+          "source_device": "Udfyld sensorer fra enhed",
           "temperature_sensor": "Temperatursensor",
           "moisture_sensor": "Jordfugtighedssensor",
           "conductivity_sensor": "Ledningsevnesensor",
@@ -203,6 +297,9 @@
           "humidity_sensor": "Luftfugtighedssensor",
           "co2_sensor": "CO2-sensor",
           "soil_temperature_sensor": "Jordtemperatursensor"
+        },
+        "data_description": {
+          "source_device": "Vælg en enhed, f.eks. en jordsensor, og send formularen for at udfylde felterne nedenfor ud fra dens entiteter. Formularen åbner igen, så du kan gennemse dem, før du fortsætter; felter, du allerede har udfyldt, bevares."
         }
       }
     }
@@ -221,6 +318,11 @@
           "description": "Entitets-ID for den nye sensor. Lad være tom for at fjerne sensoren."
         }
       }
+    }
+  },
+  "device": {
+    "summary": {
+      "name": "Planteoversigt"
     }
   }
 }
