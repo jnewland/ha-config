@@ -14,8 +14,8 @@ git clone https://github.com/Olen/homeassistant-plant $TMPDIR/$$-homeassistant-p
 rm -rf custom_components/plant || true
 mv $TMPDIR/$$-homeassistant-plant/custom_components/plant custom_components
 
-# renovate: datasource=github-releases depName=ibasebcast/ha-alarmdotcom
-ALARM_DOT_COM_VERSION=2026.7.9.3
+# renovate: datasource=github-releases depName=ibasebcast/ha-alarmdotcom versioning=loose
+ALARM_DOT_COM_VERSION=v2026.11.18
 git clone --depth 1 --branch $ALARM_DOT_COM_VERSION https://github.com/ibasebcast/ha-alarmdotcom $TMPDIR/$$-alarmdotcom
 rm -rf custom_components/alarmdotcom || true
 mv $TMPDIR/$$-alarmdotcom/custom_components/alarmdotcom custom_components

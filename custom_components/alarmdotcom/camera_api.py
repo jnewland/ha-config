@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from enum import Enum
@@ -9,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import aiohttp
 from bs4 import BeautifulSoup
+from yarl import URL
 
 if TYPE_CHECKING:
     from _pyalarmdotcomajax import AlarmBridge
@@ -167,6 +169,81 @@ class AlarmCameraSession:
         self.cookie_jar = cookie_jar or aiohttp.CookieJar(unsafe=True)
         self.session = session or aiohttp.ClientSession(cookie_jar=self.cookie_jar)
 
+        # Guards concurrent re-login. All camera entities on a config entry share one
+        # AlarmCameraSession, and each schedules its own independent 30-minute token
+        # refresh timer starting at entity setup, so their timers fire in near-lockstep.
+        # When the shared session's auth ages out, every camera hits 401/403 at once and,
+        # without this, each independently calls login() on the same session - producing
+        # N simultaneous real logins against Alarm.com every refresh interval. This mirrors
+        # the AlarmBridge single-flight fix in _pyalarmdotcomajax/__init__.py.
+        self._login_lock = asyncio.Lock()
+        self._login_generation = 0
+        self._replacement_session: AlarmCameraSession | None = None
+
+    @property
+    def session_generation(self) -> int:
+        """
+        Return the current login generation.
+
+        Callers should snapshot this before a request that might fail with 401/403,
+        then pass the snapshot to ensure_login() on failure. This lets a caller that
+        queues on the login lock discover the session was already repaired by another
+        concurrent caller while it waited, and skip a redundant login.
+        """
+        return self._login_generation
+
+    async def ensure_login(self, prior_generation: int) -> None:
+        """
+        Repair the session by logging in, unless another caller already has.
+
+        See session_generation for the expected snapshot-then-repair usage pattern.
+        """
+        async with self._login_lock:
+            if prior_generation == self._login_generation:
+                await self.login()
+                self._login_generation += 1
+            else:
+                _LOGGER.debug(
+                    "Session already repaired by another caller; skipping login."
+                )
+
+    async def repair_shared_session(self, prior_generation: int) -> AlarmCameraSession:
+        """
+        Replace a stale, externally-owned (owns_session=False) session with an independent one.
+
+        All camera entities on a config entry start out referencing the same
+        AlarmBridge-extracted session (see from_alarm_bridge). When that session goes
+        stale, without coordination each camera independently creates and logs into
+        its own separate replacement session on the same ~30-minute refresh cycle -
+        producing one real Alarm.com login per camera, all at once, repeatedly. Call
+        this instead of constructing a replacement directly: the first caller performs
+        the swap-and-login and caches the result on this (the original, now-stale)
+        session; concurrent or subsequently-failing callers on the same generation
+        reuse the cached replacement instead of creating their own.
+        """
+        async with self._login_lock:
+            if prior_generation == self._login_generation:
+                _LOGGER.info(
+                    "Shared camera session became stale, creating independent session."
+                )
+                replacement = AlarmCameraSession(
+                    username=self.username,
+                    password=self.password,
+                    mfa_cookie=self.mfa_cookie,
+                )
+                await replacement.login()
+                self._replacement_session = replacement
+                self._login_generation += 1
+            else:
+                _LOGGER.debug(
+                    "Independent session already created by another camera; reusing it."
+                )
+        if self._replacement_session is None:
+            raise RuntimeError(
+                "repair_shared_session: no replacement session available after repair"
+            )
+        return self._replacement_session
+
     @property
     def owns_session(self) -> bool:
         """
@@ -277,6 +354,14 @@ class AlarmCameraSession:
         """Inject MFA cookie explicitly when needed."""
         return {MFA_COOKIE_KEY: self.mfa_cookie} if self.mfa_cookie else {}
 
+    def _sync_ajax_key(self, url: str) -> None:
+        """Use the current anti-forgery cookie before sending an API request."""
+        # The main bridge can renew our shared session between camera requests.
+        # Its cookie jar changes, but the key copied at camera setup does not.
+        # Sending the old header can cause a 403 and an unnecessary camera login.
+        if (afg := self.session.cookie_jar.filter_cookies(URL(url)).get("afg")) and afg.value:
+            self.ajax_key = afg.value
+
     def _extract_cookies(self, resp: aiohttp.ClientResponse) -> None:
         afg = resp.cookies.get("afg")
         if afg:
@@ -300,6 +385,8 @@ class AlarmCameraSession:
         also needs this for fetching snapshot images - it was never actually
         private in practice, just named as if it were.
         """
+        if use_ajax:
+            self._sync_ajax_key(url)
         resp = await self.session.get(
             url,
             headers=_build_headers(accept or ACCEPT_JSONAPI, self.ajax_key if use_ajax else None),
@@ -319,6 +406,8 @@ class AlarmCameraSession:
         data: dict | None = None,
         json_body: dict | None = None,
     ) -> aiohttp.ClientResponse:
+        if use_ajax:
+            self._sync_ajax_key(url)
         kwargs: dict = {
             "headers": _build_headers(
                 accept or ACCEPT_JSONAPI,
@@ -441,7 +530,22 @@ class AlarmCameraSession:
 
         return cameras
 
-    async def get_stream_info(self, camera_id: str) -> dict | None:
+    async def get_snapshot_url(self, camera_id: str) -> str | None:
+        """Request an ephemeral image URL, keeping it out of logs and HA state."""
+        resp = await self.get(f"{API_URL_BASE}video/snapshots/{camera_id}")
+        try:
+            body = await resp.json()
+        finally:
+            resp.release()
+        if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
+            return None
+        attributes = body["data"].get("attributes")
+        if not isinstance(attributes, dict) or attributes.get("error"):
+            return None
+        url = attributes.get("url")
+        return url if isinstance(url, str) and url else None
+
+    async def get_stream_info(self, camera_id: str, *, preferred_transport: str = "endToEnd") -> dict | None:
         """
         Fetch WebRTC config for a camera.
 
@@ -453,25 +557,12 @@ class AlarmCameraSession:
         )
         body = await resp.json()
 
-        # Off by default, regardless of the main camera_api logger's level -
-        # this fires on every WebRTC token refresh (roughly every 20-30
-        # seconds per camera) and the raw response contains live session
-        # credentials. Enable via configuration.yaml:
-        #   logger:
-        #     logs:
-        #       custom_components.alarmdotcom.camera_api.raw_responses: debug   # full, unredacted
-        #       custom_components.alarmdotcom.camera_api.raw_responses: info    # redacted summary
-        if _RAW_RESPONSE_LOGGER.isEnabledFor(logging.DEBUG):
-            _RAW_RESPONSE_LOGGER.debug(
-                "get_stream_info raw response for camera %s: %s",
-                camera_id,
-                body,
-            )
-        elif _RAW_RESPONSE_LOGGER.isEnabledFor(logging.INFO):
+        # Stream responses contain short-lived authentication secrets. Never
+        # emit raw responses, even when DEBUG logging is explicitly enabled.
+        if _RAW_RESPONSE_LOGGER.isEnabledFor(logging.INFO):
             _RAW_RESPONSE_LOGGER.info(
-                "get_stream_info response for camera %s (redacted): %s",
+                "get_stream_info response received for camera %s",
                 camera_id,
-                _redact_stream_info(body),
             )
 
         top_attrs = body.get("data", {}).get("attributes", {})
@@ -489,16 +580,16 @@ class AlarmCameraSession:
 
         included = body.get("included", [])
 
-        for inc in included:
-            if inc.get("type") == "video/videoSources/endToEndWebrtcConnectionInfo":
-                config = dict(inc.get("attributes", {}))
-                config["iceServers"] = ice_servers
-                config["streamType"] = "endToEnd"
-                _LOGGER.debug(
-                    "Found end-to-end WebRTC config for camera %s",
-                    camera_id,
-                )
-                return config
+        # Preserve the pre-2026.11.06 transport by default (#177), while letting
+        # accounts affected by #172 prefer Janus without editing source files.
+        end_to_end = next((item for item in included
+                           if item.get("type") == "video/videoSources/endToEndWebrtcConnectionInfo"), None)
+        has_janus = bool(top_attrs.get("janusGatewayUrl") and top_attrs.get("janusToken"))
+        if end_to_end is not None and (preferred_transport != "janus" or not has_janus):
+            config = dict(end_to_end.get("attributes", {}))
+            config["iceServers"] = ice_servers
+            config["streamType"] = "endToEnd"
+            return config
 
         if top_attrs.get("janusGatewayUrl") and top_attrs.get("janusToken"):
             # Find the HD stream mountpoint ID from the quality message included items.
@@ -553,10 +644,17 @@ class AlarmCameraSession:
             )
             return config
 
-        _LOGGER.warning(
+        _LOGGER.debug(
             "No WebRTC config found for camera %s. "
+            "errorEnum=%s, isMjpeg=%s, janusGatewayUrl=%s, "
+            "janusToken=%s, proxyUrl=%s. "
             "included types: %s. Top-level keys: %s",
             camera_id,
+            top_attrs.get("errorEnum"),
+            top_attrs.get("isMjpeg"),
+            "set" if top_attrs.get("janusGatewayUrl") else "empty",
+            "set" if top_attrs.get("janusToken") else "empty",
+            "set" if top_attrs.get("proxyUrl") else "empty",
             [inc.get("type") for inc in included],
             list(top_attrs.keys()),
         )

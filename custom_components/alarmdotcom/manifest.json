@@ -1,6 +1,10 @@
 {
   "domain": "alarmdotcom",
   "name": "Alarm.com",
+  "after_dependencies": [
+    "http",
+    "lovelace"
+  ],
   "codeowners": [
     "@ibasebcast"
   ],
@@ -8,8 +12,9 @@
   "dependencies": [],
   "documentation": "https://github.com/ibasebcast/ha-alarmdotcom",
   "integration_type": "hub",
-  "iot_class": "cloud_polling",
+  "iot_class": "cloud_push",
   "issue_tracker": "https://github.com/ibasebcast/ha-alarmdotcom/issues",
+  "quality_scale": "silver",
   "requirements": [
     "beautifulsoup4>=4.10.0",
     "mashumaro~=3.16",
@@ -17,5 +22,5 @@
     "pyhumps~=3.8.0",
     "typer>=0.15.2"
   ],
-  "version": "2026.7.9.3"
+  "version": "2026.11.18"
 }
