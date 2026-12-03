@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 import os
+from asyncio import timeout
 from typing import Any
 
 import aiohttp
 import voluptuous as vol
-from async_timeout import timeout
 from homeassistant.components.persistent_notification import (
     create as create_notification,
 )
@@ -16,6 +16,7 @@ from homeassistant.const import ATTR_ENTITY_PICTURE, ATTR_NAME, UnitOfTemperatur
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.temperature import display_temp
 
 from .const import (
@@ -165,6 +166,14 @@ def _clamp_dli(value: float, bound: str, species: str | None) -> float:
     return value
 
 
+def display_name(hass: HomeAssistant, entity: Entity) -> str:
+    """The name Home Assistant shows for an entity (device name plus entity name)."""
+    state = hass.states.get(entity.entity_id)
+    if state is None:
+        return entity.name
+    return state.name
+
+
 class PlantHelper:
     """Helper functions for the plant integration"""
 
@@ -300,6 +309,35 @@ class PlantHelper:
         except aiohttp.ClientError as ex:
             _LOGGER.warning("Image URL validation failed for %s: %s", url, ex)
             return False
+
+    async def restore_missing_image(
+        self, species: str | None, entity_picture: str | None
+    ) -> None:
+        """Download a plant's missing /local/ image again from OpenPlantbook."""
+        if not entity_picture or not entity_picture.startswith("/local/"):
+            return
+        if not species or not self.has_openplantbook:
+            return
+        if await self.validate_image_url(entity_picture):
+            return
+
+        # Bypass the cache: OpenPlantbook only downloads images on a real fetch.
+        opb_plant = await self.openplantbook_get(species, cache=False)
+        if opb_plant is None:
+            return
+
+        opb_image = opb_plant.get(FLOW_PLANT_IMAGE)
+        if opb_image == entity_picture:
+            _LOGGER.info("Downloaded the missing image %s again", entity_picture)
+        else:
+            _LOGGER.warning(
+                "Image %s is missing and OpenPlantbook did not recreate it "
+                "(its image for %s is %s). Turn on image downloads in "
+                "OpenPlantbook, or choose a new image for the plant",
+                entity_picture,
+                species,
+                opb_image,
+            )
 
     async def generate_configentry(self, config: dict[str, Any]) -> dict[str, Any]:
         """Generates a config-entry dict from current data and/or OPB"""
