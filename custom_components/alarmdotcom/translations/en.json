@@ -28,11 +28,19 @@
                     "otp_method": "Delivery Method"
                 }
             },
+            "otp_app_submit": {
+                "title": "Authenticator App Code",
+                "description": "Open the authenticator app linked to your Alarm.com account and enter its current code.",
+                "data": {
+                    "otp": "Authenticator App Code"
+                }
+            },
             "otp_submit": {
                 "title": "Verify Your Identity",
-                "description": "Please enter the one-time code sent to your chosen device.",
+                "description": "Enter the verification code requested by email or SMS. If it has not arrived, turn on Send another code and select Submit.\n\n{resend_status}",
                 "data": {
-                    "otp": "Security Code"
+                    "otp": "Security Code",
+                    "resend_code": "Send another code (SMS/email)"
                 }
             },
             "reauth_confirm": {
@@ -65,6 +73,22 @@
                 "data_description": {
                     "arm_night_options": "Note: Night mode is only compatible with specific Alarm.com partitions."
                 }
+            },
+            "polling": {
+                "title": "Polling & Refresh Intervals",
+                "description": "How often the integration asks Alarm.com for data it does not receive by push.",
+                "data": {
+                    "activity_poll_interval": "Activity feed poll interval",
+                    "full_state_poll_interval": "Full state refresh interval",
+                    "camera_stream_transport": "Preferred camera transport",
+                    "camera_token_refresh_interval": "Camera token refresh interval"
+                },
+                "data_description": {
+                    "activity_poll_interval": "Seconds between activity feed polls. Uses an undocumented endpoint; raise this if you see rate limiting.",
+                    "full_state_poll_interval": "Minutes between full state refreshes, a safety net for missed push events.",
+                    "camera_stream_transport": "Prefer end-to-end for the pre-2026.11.06 behavior. Select Janus if a camera never starts with end-to-end. Uses the other transport when the preferred one is not offered.",
+                    "camera_token_refresh_interval": "Minutes between WebRTC token refreshes for each camera. Lower it if streams stop working before the next refresh."
+                }
             }
         }
     },
@@ -74,6 +98,38 @@
                 "app": "Authenticator App",
                 "sms": "Text Message (SMS)",
                 "email": "Email Address"
+            }
+        }
+    },
+    "device_automation": {
+        "trigger_type": {
+            "scene_action": "Scene action on {subtype}"
+        },
+        "trigger_subtype": {
+            "scene_001": "Scene 001 (on button)",
+            "scene_002": "Scene 002 (off button)"
+        },
+        "extra_fields": {
+            "value": "Value"
+        }
+    },
+    "services": {
+        "get_temporary_user_schedule": {
+            "name": "Get temporary user schedule",
+            "description": "Read the saved schedule and Alarm.com's numeric credential status without returning a PIN. This does not confirm synchronization on every device.",
+            "fields": {
+                "config_entry_id": {
+                    "name": "Alarm.com account",
+                    "description": "Select the loaded Alarm.com configuration entry."
+                },
+                "system_id": {
+                    "name": "System ID",
+                    "description": "System ID belonging to the selected account."
+                },
+                "user_id": {
+                    "name": "User ID",
+                    "description": "Existing user ID from the portal user page URL."
+                }
             }
         }
     }

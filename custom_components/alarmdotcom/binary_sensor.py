@@ -22,7 +22,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import DiscoveryInfoType
 
 from .binary_sensor_words import LANG_DOOR, LANG_WINDOW
-from .const import DATA_HUB, DOMAIN
+from .camera_detection import CameraDetectionSensor, log_camera_detection
+from .const import DOMAIN
 from .entity import (
     AdcControllerT,
     AdcEntity,
@@ -33,6 +34,11 @@ from .util import cleanup_orphaned_entities_and_devices
 
 if TYPE_CHECKING:
     from .hub import AlarmHub
+
+# Entities are updated via push (websocket events), not per-entity polling -
+# PARALLEL_UPDATES has no effect on update frequency here, but setting it
+# to 0 is still the correct, explicit signal for a push-based integration.
+PARALLEL_UPDATES = 0
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +57,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up the binary sensor platform."""
 
-    hub: AlarmHub = hass.data[DOMAIN][config_entry.entry_id][DATA_HUB]
+    hub: AlarmHub = config_entry.runtime_data.hub
 
     entities: list[BinarySensorEntity] = []
     for entity_description in ENTITY_DESCRIPTIONS:
@@ -77,6 +83,22 @@ async def async_setup_entry(
             for device in hub.api.managed_devices.values()
         )
 
+    camera_ids = {camera.id for camera in hub.api.cameras}
+    if (session := config_entry.runtime_data.camera_session) is not None:
+        try:
+            camera_ids.update(str(camera["id"]) for camera in await session.get_camera_list())
+        except Exception:
+            # Video account permissions must never prevent security sensors loading.
+            log.debug("Camera analytics discovery unavailable; security sensors continue.")
+    entities.extend(
+        CameraDetectionSensor(hub, resource_id, classification)
+        for resource_id in sorted(camera_ids)
+        for classification in ("person", "vehicle", "animal", "package")
+    )
+    if camera_ids:
+        config_entry.async_on_unload(hub.api.events.subscribe(
+            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, log_camera_detection, ids=sorted(camera_ids),
+        ))
     async_add_entities(entities)
 
     current_entity_ids = {entity.entity_id for entity in entities}
@@ -134,6 +156,14 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
     resource = hub.api.sensors.get(sensor_id) or hub.api.water_sensors.get(sensor_id)
 
     if resource is None or resource.attributes.state == pyadc.sensor.SensorState.UNKNOWN:
+        return False
+
+    # Glass-break detectors may retain a stale activated state after restoration.
+    # The explicit normal status reported by the panel takes precedence.
+    if resource.attributes.device_type in (
+        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR,
+        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR,
+    ) and resource.attributes.open_closed_status == 3:
         return False
 
     return (resource.attributes.state.value % 2) == 0
