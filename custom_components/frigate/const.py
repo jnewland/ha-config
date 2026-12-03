@@ -32,10 +32,12 @@ S = "s"
 ATTR_CLIENT = "client"
 ATTR_CLIENT_ID = "client_id"
 ATTR_CONFIG = "config"
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_COORDINATOR = "coordinator"
 ATTR_END_TIME = "end_time"
 ATTR_EVENT_ID = "event_id"
 ATTR_FAVORITE = "favorite"
+ATTR_MODEL = "model"
 ATTR_MQTT = "mqtt"
 ATTR_PLAYBACK_FACTOR = "playback_factor"
 ATTR_PTZ_ACTION = "action"
@@ -57,6 +59,7 @@ CONF_NOTIFICATION_PROXY_ENABLE = "notification_proxy_enable"
 CONF_NOTIFICATION_PROXY_EXPIRE_AFTER_SECONDS = "notification_proxy_expire_after_seconds"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
+CONF_AUTH_MODE = "auth_mode"
 CONF_PATH = "path"
 CONF_RTSP_URL_TEMPLATE = "rtsp_url_template"
 
@@ -92,6 +95,9 @@ MIN_THRESHOLD = 5
 # States
 STATE_DETECTED = "active"
 STATE_IDLE = "idle"
+
+# Profiles
+PROFILE_NONE = "none"
 
 # Statuses
 STATUS_ERROR = "error"

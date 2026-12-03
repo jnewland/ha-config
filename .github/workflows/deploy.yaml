@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
 concurrency:
-  group: cd-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}
+  group: cd-${{ github.event.pull_request.number || github.ref_name }}-${{ github.event_name }}-${{ github.event.label.name }}
   cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 jobs:
   changes:
@@ -15,7 +15,7 @@ jobs:
       ha-config: ${{ steps.filter.outputs.ha-config }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4.0.2
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: |
@@ -37,7 +37,7 @@ jobs:
         run: |
           openssl req -x509 -newkey rsa:2048 -subj '/CN=example.com' -nodes -keyout key.pem -out cert.pem
       - name: Test config
-        uses: docker://homeassistant/home-assistant:2026.9.1@sha256:612d76760b544cb40b7ba01387fdac964c59a6a550a50a4d30b4773c822d2918
+        uses: docker://homeassistant/home-assistant:2026.12.0@sha256:c9919da0a62f34530d1c640e15c4ec145e86360e22c30d6c55fb59304824f6b6
         with:
           entrypoint: ./script/cibuild
 

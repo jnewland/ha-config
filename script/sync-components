@@ -5,7 +5,7 @@ set -ex
 : ${TMPDIR:=$(mktemp -d)}
 
 # renovate: datasource=github-releases depName=sebr/bhyve-home-assistant
-BHYVE_VERSION=4.1.2
+BHYVE_VERSION=4.1.3
 git clone --depth 1 --branch $BHYVE_VERSION https://github.com/sebr/bhyve-home-assistant $TMPDIR/$$-bhyve-home-assistant
 rm -rf custom_components/bhyve || true
 mv $TMPDIR/$$-bhyve-home-assistant/custom_components/bhyve custom_components
@@ -21,13 +21,13 @@ rm -rf custom_components/alarmdotcom || true
 mv $TMPDIR/$$-alarmdotcom/custom_components/alarmdotcom custom_components
 
 # renovate: datasource=github-releases depName=blakeblackshear/frigate-hass-integration
-FRIGATE_VERSION=v5.15.4
+FRIGATE_VERSION=v5.16.0
 git clone --depth 1 --branch $FRIGATE_VERSION https://github.com/blakeblackshear/frigate-hass-integration $TMPDIR/$$-frigate
 rm -rf custom_components/frigate || true
 mv $TMPDIR/$$-frigate/custom_components/frigate custom_components
 
 # renovate: datasource=github-releases depName=claytonjn/hass-circadian_lighting
-CIRCADIAN_VERSION=2.1.6
+CIRCADIAN_VERSION=2.1.7
 git clone --depth 1 --branch $CIRCADIAN_VERSION https://github.com/claytonjn/hass-circadian_lighting $TMPDIR/$$-circadian_lighting
 rm -rf custom_components/circadian_lighting || true
 mv $TMPDIR/$$-circadian_lighting/custom_components/circadian_lighting custom_components
@@ -39,7 +39,7 @@ rm -rf custom_components/adaptive_lighting || true
 mv $TMPDIR/$$-adaptive-lighting/custom_components/adaptive_lighting custom_components
 
 # renovate: datasource=github-releases depName=sopelj/hass-ember-mug-component
-EMBER_VERSION=1.5.0
+EMBER_VERSION=1.5.3
 git clone --depth 1 --branch $EMBER_VERSION https://github.com/sopelj/hass-ember-mug-component $TMPDIR/$$-ember
 rm -rf custom_components/ember_mug
 mv $TMPDIR/$$-ember/custom_components/ember_mug custom_components
@@ -76,36 +76,48 @@ rm -rf custom_components/combustion || true
 
 # https://github.com/PeteRager/lennoxs30
 # renovate: datasource=github-releases depName=PeteRager/lennoxs30
-LENOX_S30_VERSION=2026.6.0
+LENOX_S30_VERSION=2026.11.0
 git clone --depth 1 --branch $LENOX_S30_VERSION https://github.com/PeteRager/lennoxs30 $TMPDIR/$$-lennoxs30
 rm -rf custom_components/lennoxs30 || true
 mv $TMPDIR/$$-lennoxs30/custom_components/lennoxs30 custom_components
 
 # renovate: datasource=github-releases depName=dahlb/ha_carrier
-CARRIER_VERSION=v2.26.1
+CARRIER_VERSION=v3.2.2
 git clone --depth 1 --branch $CARRIER_VERSION https://github.com/dahlb/ha_carrier $TMPDIR/$$-carrier
 rm -rf custom_components/ha_carrier || true
 mv $TMPDIR/$$-carrier/custom_components/ha_carrier custom_components
 
 # renovate: datasource=github-releases depName=dolezsa/thermal_comfort
-THERMAL_COMFORT_VERSION=2.2.6
+THERMAL_COMFORT_VERSION=3.2.0
 git clone --depth 1 --branch $THERMAL_COMFORT_VERSION https://github.com/dolezsa/thermal_comfort $TMPDIR/$$-thermal_comfort
 rm -rf custom_components/thermal_comfort || true
 mv $TMPDIR/$$-thermal_comfort/custom_components/thermal_comfort custom_components
 
 # renovate: datasource=github-releases depName=mvdwetering/huesyncbox
-HUESYNCBOX_VERSION=v3.0.0
+HUESYNCBOX_VERSION=v3.2.4
 git clone --depth 1 --branch $HUESYNCBOX_VERSION https://github.com/mvdwetering/huesyncbox $TMPDIR/$$-huesyncbox
 rm -rf custom_components/huesyncbox || true
 mv $TMPDIR/$$-huesyncbox/custom_components/huesyncbox custom_components
 
 # renovate: datasource=github-releases depName=sbabcock23/hass-tryfi
-TRYFI_VERSION=0.0.26
+TRYFI_VERSION=v0.1.1
 git clone --depth 1 --branch $TRYFI_VERSION https://github.com/sbabcock23/hass-tryfi $TMPDIR/$$-tryfi
 rm -rf custom_components/tryfi || true
 mv $TMPDIR/$$-tryfi/custom_components/tryfi custom_components
 
-curl -sL --fail -o $TMPDIR/advanced-camera-card.zip https://github.com/dermotduffy/advanced-camera-card/releases/download/v7.27.4/advanced-camera-card.zip
+# Sonos Amp Multi support: https://github.com/SoCo/SoCo/pull/1014
+# HA Container puts deps/lib/pythonX.Y/site-packages ahead of its bundled
+# packages, so this shadows the soco HA pins. Copy only the package (no
+# dist-info) so HA's soco==<pin> check still passes and it doesn't reinstall.
+# The python3.14 path must match the HA image. Drop once HA ships the fix.
+SOCO_REF=5930d0ced0afccc037cf996ef1e68c3ed70652ee
+SOCO_SITE_PACKAGES=deps/lib/python3.14/site-packages
+curl -sL --fail -o $TMPDIR/$$-soco.tar.gz https://github.com/SoCo/SoCo/archive/$SOCO_REF.tar.gz
+rm -rf $SOCO_SITE_PACKAGES/soco
+mkdir -p $SOCO_SITE_PACKAGES
+tar -xzf $TMPDIR/$$-soco.tar.gz -C $SOCO_SITE_PACKAGES --strip-components=1 SoCo-$SOCO_REF/soco
+
+curl -sL --fail -o $TMPDIR/advanced-camera-card.zip https://github.com/dermotduffy/advanced-camera-card/releases/download/v8.2.0/advanced-camera-card.zip
 # unzipping this file directly creates a folder called dist
 # move all files into www
 unzip -o $TMPDIR/advanced-camera-card.zip -d $TMPDIR
@@ -116,8 +128,8 @@ rm -f $TMPDIR/advanced-camera-card.zip
 curl -sL --fail -o www/group-card.js https://raw.githubusercontent.com/custom-cards/group-card/0.0.6/group-card.js
 curl -sL --fail -o www/auto-entities.js https://raw.githubusercontent.com/thomasloven/lovelace-auto-entities/v1.16.1/auto-entities.js
 curl -sL --fail -o www/card-mod.js https://raw.githubusercontent.com/thomasloven/lovelace-card-mod/v3.4.6/card-mod.js
-curl -sL --fail -o www/mini-media-player-bundle.js https://github.com/kalkih/mini-media-player/releases/download/v1.16.12/mini-media-player-bundle.js
-curl -sL --fail -o www/custom-sonos-card.js https://github.com/johanfrick/custom-sonos-card/releases/download/v10.7.1/custom-sonos-card.js
+curl -sL --fail -o www/mini-media-player-bundle.js https://github.com/kalkih/mini-media-player/releases/download/v1.17.0/mini-media-player-bundle.js
+curl -sL --fail -o www/custom-sonos-card.js https://github.com/johanfrick/custom-sonos-card/releases/download/v10.11.0/custom-sonos-card.js
 curl -sL --fail -o www/mini-graph-card-bundle.js https://github.com/kalkih/mini-graph-card/releases/download/v0.13.0/mini-graph-card-bundle.js
 
 rm -rf $TMPDIR/$$-*

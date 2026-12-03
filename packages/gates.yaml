@@ -5,6 +5,24 @@ homeassistant:
       icon: mdi:gate
     sensor.gate_driveway_gate_classification:
       icon: mdi:gate
+input_boolean:
+  mute_front_gate_doorbell:
+    name: mute front gate doorbell
+    icon: mdi:bell-off
+template:
+  # Rings the HomeKit "front gate" doorbell camera (see homekit.yaml) when the
+  # gate opens, unless muted. Trigger-based so unmuting while the gate is open
+  # doesn't ring it.
+  - trigger:
+      - platform: state
+        entity_id: binary_sensor.front_gate
+        to: "on"
+    binary_sensor:
+      - unique_id: front_gate_doorbell
+        name: front gate doorbell
+        state: "{{ is_state('input_boolean.mute_front_gate_doorbell', 'off') }}"
+        auto_off:
+          seconds: 5
 automation:
   - alias: Front gate Bell
     id: c228fcbc-a5ea-4d1f-8094-a884be31e362
@@ -15,8 +33,11 @@ automation:
     action:
       - service: notify.iphones
         data:
+          title: Front gate
           message: the front gate just opened!
           data:
+            notification_icon: mdi:gate
+            color: "#03A9F4"
             tag: front_gate
             push:
               category: camera
@@ -45,9 +66,12 @@ automation:
     action:
       - service: notify.iphones
         data:
+          title: Front gate
           message: >
             the front gate has been open for {{ relative_time(trigger.to_state.last_changed) }}
           data:
+            notification_icon: mdi:gate
+            color: "#FF9800"
             tag: front_gate
             push:
               interruption-level: time-sensitive
@@ -68,9 +92,12 @@ automation:
     action:
       - service: notify.iphones
         data:
+          title: Front gate
           message: >
             the front gate is closed after being open for {{ relative_time(trigger.from_state.last_changed) }}
           data:
+            notification_icon: mdi:gate
+            color: "#03A9F4"
             tag: front_gate
             push:
               category: camera
@@ -92,8 +119,11 @@ automation:
     action:
       - service: notify.iphones
         data:
+          title: Driveway gate
           message: the driveway gate just opened!
           data:
+            notification_icon: mdi:gate
+            color: "#03A9F4"
             tag: driveway_gate
             push:
               category: camera
@@ -122,9 +152,12 @@ automation:
     action:
       - service: notify.iphones
         data:
+          title: Driveway gate
           message: >
             the driveway gate has been open for {{ relative_time(trigger.to_state.last_changed) }}
           data:
+            notification_icon: mdi:gate
+            color: "#FF9800"
             tag: driveway_gate
             push:
               interruption-level: time-sensitive
@@ -147,9 +180,12 @@ automation:
     action:
       - service: notify.iphones
         data:
+          title: Driveway gate
           message: >
             the driveway gate is closed after being open for {{ relative_time(trigger.from_state.last_changed) }}
           data:
+            notification_icon: mdi:gate
+            color: "#03A9F4"
             tag: driveway_gate
             push:
               category: camera

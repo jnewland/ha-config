@@ -37,6 +37,26 @@
       },
       "vpd": {
         "name": "Déficit de presión de vapor"
+      },
+      "next_watering": {
+        "name": "Próximo riego"
+      },
+      "plants_needing_attention": {
+        "name": "Plantas que necesitan atención",
+        "state_attributes": {
+          "plants": {
+            "name": "Plantas"
+          }
+        }
+      },
+      "tasks_needing_attention": {
+        "name": "Tareas pendientes"
+      },
+      "overdue_tasks": {
+        "name": "Tareas vencidas"
+      },
+      "plants_with_problem": {
+        "name": "Plantas con un problema"
       }
     },
     "number": {
@@ -99,6 +119,66 @@
       }
     }
   },
+  "entity_component": {
+    "plant": {
+      "state_attributes": {
+        "species": {
+          "name": "Especie"
+        },
+        "species_original": {
+          "name": "Especie original"
+        },
+        "problems": {
+          "name": "Problemas"
+        },
+        "moisture_status": {
+          "name": "Estado de la humedad del suelo"
+        },
+        "temperature_status": {
+          "name": "Estado de la temperatura"
+        },
+        "conductivity_status": {
+          "name": "Estado de la conductividad"
+        },
+        "illuminance_status": {
+          "name": "Estado de la iluminancia"
+        },
+        "humidity_status": {
+          "name": "Estado de la humedad del aire"
+        },
+        "co2_status": {
+          "name": "Estado del CO2"
+        },
+        "soil_temperature_status": {
+          "name": "Estado de la temperatura del suelo"
+        },
+        "dli_status": {
+          "name": "Estado del DLI"
+        },
+        "vpd_status": {
+          "name": "Estado del VPD"
+        },
+        "care_todo_list": {
+          "name": "Lista de tareas de cuidado"
+        },
+        "care_watering": {
+          "name": "Riego"
+        },
+        "care_sunlight": {
+          "name": "Luz solar"
+        },
+        "care_soil": {
+          "name": "Suelo"
+        },
+        "care_pruning": {
+          "name": "Poda"
+        },
+        "care_fertilization": {
+          "name": "Fertilización"
+        }
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -127,6 +207,7 @@
         "title": "Seleccionar sensores",
         "description": "Todos los sensores son opcionales. Los sensores también se pueden añadir o cambiar más tarde.",
         "data": {
+          "source_device": "Rellenar sensores desde un dispositivo",
           "temperature_sensor": "Sensor de temperatura",
           "moisture_sensor": "Sensor de humedad del suelo",
           "conductivity_sensor": "Sensor de conductividad",
@@ -134,6 +215,9 @@
           "humidity_sensor": "Sensor de humedad del aire",
           "co2_sensor": "Sensor de CO2",
           "soil_temperature_sensor": "Sensor de temperatura del suelo"
+        },
+        "data_description": {
+          "source_device": "Seleccione un dispositivo, como un sensor de suelo, y envíe el formulario para rellenar los campos siguientes a partir de sus entidades. El formulario se abrirá de nuevo para que pueda revisarlos antes de continuar; los campos que ya haya rellenado se conservan."
         }
       },
       "limits": {
@@ -159,6 +243,9 @@
           "entity_picture": "URL de la imagen"
         }
       }
+    },
+    "abort": {
+      "already_configured": "El resumen de plantas ya está configurado."
     }
   },
   "options": {
@@ -196,6 +283,7 @@
         "title": "Reemplazar sensores",
         "description": "Replace external sensors for **{plant_name}**. Clear a field to remove that sensor.",
         "data": {
+          "source_device": "Rellenar sensores desde un dispositivo",
           "temperature_sensor": "Sensor de temperatura",
           "moisture_sensor": "Sensor de humedad del suelo",
           "conductivity_sensor": "Sensor de conductividad",
@@ -203,6 +291,9 @@
           "humidity_sensor": "Sensor de humedad del aire",
           "co2_sensor": "Sensor de CO2",
           "soil_temperature_sensor": "Sensor de temperatura del suelo"
+        },
+        "data_description": {
+          "source_device": "Seleccione un dispositivo, como un sensor de suelo, y envíe el formulario para rellenar los campos siguientes a partir de sus entidades. El formulario se abrirá de nuevo para que pueda revisarlos antes de continuar; los campos que ya haya rellenado se conservan."
         }
       }
     }
@@ -221,6 +312,11 @@
           "description": "ID de la entidad del nuevo sensor. Dejar en blanco para eliminar el sensor."
         }
       }
+    }
+  },
+  "device": {
+    "summary": {
+      "name": "Resumen de plantas"
     }
   }
 }

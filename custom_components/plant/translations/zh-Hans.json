@@ -37,6 +37,26 @@
       },
       "vpd": {
         "name": "饱和水汽压差"
+      },
+      "next_watering": {
+        "name": "下次浇水"
+      },
+      "plants_needing_attention": {
+        "name": "需要照料的植物",
+        "state_attributes": {
+          "plants": {
+            "name": "植物"
+          }
+        }
+      },
+      "tasks_needing_attention": {
+        "name": "待办任务"
+      },
+      "overdue_tasks": {
+        "name": "逾期任务"
+      },
+      "plants_with_problem": {
+        "name": "有问题的植物"
       }
     },
     "number": {
@@ -99,6 +119,66 @@
       }
     }
   },
+  "entity_component": {
+    "plant": {
+      "state_attributes": {
+        "species": {
+          "name": "品种"
+        },
+        "species_original": {
+          "name": "原始品种"
+        },
+        "problems": {
+          "name": "问题"
+        },
+        "moisture_status": {
+          "name": "土壤湿度状态"
+        },
+        "temperature_status": {
+          "name": "温度状态"
+        },
+        "conductivity_status": {
+          "name": "电导率状态"
+        },
+        "illuminance_status": {
+          "name": "光照度状态"
+        },
+        "humidity_status": {
+          "name": "空气湿度状态"
+        },
+        "co2_status": {
+          "name": "CO2 状态"
+        },
+        "soil_temperature_status": {
+          "name": "土壤温度状态"
+        },
+        "dli_status": {
+          "name": "DLI 状态"
+        },
+        "vpd_status": {
+          "name": "VPD 状态"
+        },
+        "care_todo_list": {
+          "name": "养护待办清单"
+        },
+        "care_watering": {
+          "name": "浇水"
+        },
+        "care_sunlight": {
+          "name": "光照"
+        },
+        "care_soil": {
+          "name": "土壤"
+        },
+        "care_pruning": {
+          "name": "修剪"
+        },
+        "care_fertilization": {
+          "name": "施肥"
+        }
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -127,6 +207,7 @@
         "title": "选择传感器",
         "description": "所有传感器都是可选的。传感器也可以在之后添加或更改。",
         "data": {
+          "source_device": "从设备填充传感器",
           "temperature_sensor": "温度传感器",
           "moisture_sensor": "土壤湿度传感器",
           "conductivity_sensor": "电导率传感器",
@@ -134,6 +215,9 @@
           "humidity_sensor": "空气湿度传感器",
           "co2_sensor": "二氧化碳传感器",
           "soil_temperature_sensor": "土壤温度传感器"
+        },
+        "data_description": {
+          "source_device": "选择一个设备（例如土壤传感器）并提交表单，即可根据其实体填充下面的字段。表单会再次打开，方便您在继续之前检查；您已填写的字段会保留。"
         }
       },
       "limits": {
@@ -159,6 +243,9 @@
           "entity_picture": "图片URL"
         }
       }
+    },
+    "abort": {
+      "already_configured": "植物概览已设置。"
     }
   },
   "options": {
@@ -196,6 +283,7 @@
         "title": "替换传感器",
         "description": "Replace external sensors for **{plant_name}**. Clear a field to remove that sensor.",
         "data": {
+          "source_device": "从设备填充传感器",
           "temperature_sensor": "温度传感器",
           "moisture_sensor": "土壤湿度传感器",
           "conductivity_sensor": "电导率传感器",
@@ -203,6 +291,9 @@
           "humidity_sensor": "空气湿度传感器",
           "co2_sensor": "CO2传感器",
           "soil_temperature_sensor": "土壤温度传感器"
+        },
+        "data_description": {
+          "source_device": "选择一个设备（例如土壤传感器）并提交表单，即可根据其实体填充下面的字段。表单会再次打开，方便您在继续之前检查；您已填写的字段会保留。"
         }
       }
     }
@@ -221,6 +312,11 @@
           "description": "新传感器的实体ID。留空以移除传感器。"
         }
       }
+    }
+  },
+  "device": {
+    "summary": {
+      "name": "植物概览"
     }
   }
 }

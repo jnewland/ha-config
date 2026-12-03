@@ -38,6 +38,7 @@ from . import (
     get_friendly_name,
     get_frigate_device_identifier,
     get_frigate_entity_unique_id,
+    get_frigate_via_device,
     verify_frigate_version,
 )
 from .const import (
@@ -100,7 +101,7 @@ async def async_setup_entry(
             for cam_name, camera_config in frigate_config["cameras"].items()
         ]
         + (
-            [birdseye_type(entry, frigate_client)]
+            [birdseye_type(entry, frigate_client, frigate_config)]
             if frigate_config.get("birdseye", {}).get("restream", False)
             else []
         )
@@ -153,6 +154,18 @@ async def async_setup_entry(
         SERVICE_END_EVENT,
         supports_response=SupportsResponse.OPTIONAL,
     )
+
+
+def _latest_frame_query(
+    frigate_config: dict[str, Any], height: int | None
+) -> dict[str, int]:
+    """Get the query parameters to request latest.jpg at the given height."""
+    if height is None or height <= 0:
+        return {}
+    # Frigate 0.15 renamed the "h" parameter to "height".
+    if verify_frigate_version(frigate_config, "0.15"):
+        return {"height": height}
+    return {"h": height}
 
 
 class FrigateCamera(
@@ -220,7 +233,7 @@ class FrigateCamera(
         # The device_class is used to filter out regular camera entities
         # from motion camera entities on selectors
         self._attr_device_class = DEVICE_CLASS_CAMERA
-        self._stream_source = None
+        self._stream_source: str | None = None
         self._stream_name = self._get_stream_name()
         self._attr_is_streaming = self._stream_name is not None
         self._attr_is_recording = self._camera_config.get("record", {}).get("enabled")
@@ -350,7 +363,7 @@ class FrigateCamera(
             "identifiers": {
                 get_frigate_device_identifier(self._config_entry, self._cam_name)
             },
-            "via_device": get_frigate_device_identifier(self._config_entry),
+            **get_frigate_via_device(self.hass, self._config_entry),
             "name": get_friendly_name(self._cam_name),
             "model": self._get_model(),
             "configuration_url": f"{self._url}/#{self._cam_name}",
@@ -383,7 +396,7 @@ class FrigateCamera(
         image_url = str(
             URL(self._url)
             / f"api/{self._cam_name}/latest.jpg"
-            % ({"h": height} if height is not None and height > 0 else {})
+            % _latest_frame_query(self._frigate_config, height)
         )
 
         headers = await self._client.get_auth_headers()
@@ -506,9 +519,11 @@ class BirdseyeCamera(FrigateEntity, Camera):
         self,
         config_entry: ConfigEntry,
         frigate_client: FrigateApiClient,
+        frigate_config: dict[str, Any],
     ) -> None:
         """Initialize the birdseye camera."""
         self._client = frigate_client
+        self._frigate_config = frigate_config
         self._cam_name = "birdseye"
         FrigateEntity.__init__(self, config_entry)
         Camera.__init__(self)
@@ -524,6 +539,7 @@ class BirdseyeCamera(FrigateEntity, Camera):
             CONF_RTSP_URL_TEMPLATE, ""
         ).strip()
 
+        self._stream_source: str | None = None
         if streaming_template:
             # Can't use homeassistant.helpers.template as it requires hass which
             # is not available in the constructor, so use direct jinja2
@@ -551,7 +567,7 @@ class BirdseyeCamera(FrigateEntity, Camera):
             "identifiers": {
                 get_frigate_device_identifier(self._config_entry, "birdseye")
             },
-            "via_device": get_frigate_device_identifier(self._config_entry),
+            **get_frigate_via_device(self.hass, self._config_entry),
             "name": "Birdseye",
             "model": self._get_model(),
             "configuration_url": f"{self._url}/cameras/birdseye",
@@ -574,7 +590,7 @@ class BirdseyeCamera(FrigateEntity, Camera):
         image_url = str(
             URL(self._url)
             / f"api/{self._cam_name}/latest.jpg"
-            % ({"h": height} if height is not None and height > 0 else {})
+            % _latest_frame_query(self._frigate_config, height)
         )
 
         headers = await self._client.get_auth_headers()
