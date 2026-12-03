@@ -37,6 +37,26 @@
       },
       "vpd": {
         "name": "Dampdrukdeficit"
+      },
+      "next_watering": {
+        "name": "Volgende watergift"
+      },
+      "plants_needing_attention": {
+        "name": "Planten die aandacht nodig hebben",
+        "state_attributes": {
+          "plants": {
+            "name": "Planten"
+          }
+        }
+      },
+      "tasks_needing_attention": {
+        "name": "Openstaande taken"
+      },
+      "overdue_tasks": {
+        "name": "Achterstallige taken"
+      },
+      "plants_with_problem": {
+        "name": "Planten met een probleem"
       }
     },
     "number": {
@@ -96,6 +116,66 @@
       },
       "lux_to_ppfd": {
         "name": "Lux naar PPFD factor"
+      }
+    }
+  },
+  "entity_component": {
+    "plant": {
+      "state_attributes": {
+        "species": {
+          "name": "Soort"
+        },
+        "species_original": {
+          "name": "Oorspronkelijke soort"
+        },
+        "problems": {
+          "name": "Problemen"
+        },
+        "moisture_status": {
+          "name": "Status bodemvochtigheid"
+        },
+        "temperature_status": {
+          "name": "Status temperatuur"
+        },
+        "conductivity_status": {
+          "name": "Status geleidbaarheid"
+        },
+        "illuminance_status": {
+          "name": "Status verlichtingssterkte"
+        },
+        "humidity_status": {
+          "name": "Status luchtvochtigheid"
+        },
+        "co2_status": {
+          "name": "Status CO2"
+        },
+        "soil_temperature_status": {
+          "name": "Status bodemtemperatuur"
+        },
+        "dli_status": {
+          "name": "Status DLI"
+        },
+        "vpd_status": {
+          "name": "Status VPD"
+        },
+        "care_todo_list": {
+          "name": "Takenlijst voor verzorging"
+        },
+        "care_watering": {
+          "name": "Water geven"
+        },
+        "care_sunlight": {
+          "name": "Zonlicht"
+        },
+        "care_soil": {
+          "name": "Grond"
+        },
+        "care_pruning": {
+          "name": "Snoeien"
+        },
+        "care_fertilization": {
+          "name": "Bemesting"
+        }
       }
     }
   },
@@ -163,6 +243,9 @@
           "entity_picture": "Afbeeldings-URL"
         }
       }
+    },
+    "abort": {
+      "already_configured": "Het plantenoverzicht is al ingesteld."
     }
   },
   "options": {
@@ -229,6 +312,11 @@
           "description": "Entiteits-ID van de nieuwe sensor. Laat leeg om de sensor te verwijderen."
         }
       }
+    }
+  },
+  "device": {
+    "summary": {
+      "name": "Plantenoverzicht"
     }
   }
 }
