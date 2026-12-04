@@ -241,6 +241,7 @@ automation:
           - binary_sensor.wine_room_home_security_motion_detection
           - binary_sensor.pantry_home_security_motion_detection
           - binary_sensor.garage_hall_home_security_motion_detection
+          - binary_sensor.garage_motion_detection
           - binary_sensor.laundry_room_motion_detection
           - binary_sensor.dining_room_motion_detection
           - binary_sensor.leak_sensor_motion_detection

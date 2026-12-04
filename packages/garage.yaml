@@ -48,8 +48,7 @@ template:
       - unique_id: garage_occupancy
         name: garage occupancy
         device_class: occupancy
-        delay_off:
-          minutes: 3
+        # No delay_off here: garage_occupancy_non_lock already has one
         state: |
           {{
             is_state('binary_sensor.garage_occupancy_non_lock', 'on') or
@@ -59,12 +58,14 @@ template:
       - unique_id: garage_occupancy_non_lock
         name: garage occupancy non lock
         device_class: occupancy
+        # PIR misses someone sitting still at the desk, so hold for a while
         delay_off:
-          minutes: 3
+          minutes: 10
         state: |
           {{
             is_state('cover.garage', 'open') or
             is_state('light.ratgdo_garage_light', 'on') or
+            is_state('binary_sensor.garage_motion_detection', 'on') or
             float(states('sensor.garage_person_count'), default=0) > 0
           }}
 
