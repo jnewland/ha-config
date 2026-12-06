@@ -235,12 +235,12 @@ switch:
       - light.tv_right
       # - light.living_room_mirror  # temporarily red for the SEC championship; revert this PR
       # - light.living_room_fireplace  # temporarily red for the SEC championship; revert this PR
-      - light.couch_lamp_left
-      - light.couch_lamp_right
-      - light.cabinets_left
-      - light.cabinets_right
-      - light.record_cabinet_right
-      - light.record_cabinet_left
+      # - light.couch_lamp_left  # temporarily red for the SEC championship; revert this PR
+      # - light.couch_lamp_right  # temporarily red for the SEC championship; revert this PR
+      # - light.cabinets_left  # temporarily red for the SEC championship; revert this PR
+      # - light.cabinets_right  # temporarily red for the SEC championship; revert this PR
+      # - light.record_cabinet_right  # temporarily red for the SEC championship; revert this PR
+      # - light.record_cabinet_left  # temporarily red for the SEC championship; revert this PR
       - light.network_closet
       - light.bookshelf_right
       - light.bookshelf_middle
@@ -260,8 +260,8 @@ switch:
     sleep_state: "Sleeping"
     lights_ct:
       - light.bookcase_middle
-      - light.pillar
-      - light.palm
+      # - light.pillar  # temporarily red for the SEC championship; revert this PR
+      # - light.palm  # temporarily red for the SEC championship; revert this PR
 
   - name: brighter_accent
     platform: circadian_lighting
