@@ -233,8 +233,8 @@ switch:
       - light.lounge_tv
       - light.tv_left
       - light.tv_right
-      - light.living_room_mirror
-      - light.living_room_fireplace
+      # - light.living_room_mirror  # temporarily red for the SEC championship; revert this PR
+      # - light.living_room_fireplace  # temporarily red for the SEC championship; revert this PR
       - light.couch_lamp_left
       - light.couch_lamp_right
       - light.cabinets_left
@@ -245,11 +245,11 @@ switch:
       - light.bookshelf_right
       - light.bookshelf_middle
       - light.bookshelf_left
-      - light.drums
-      - light.couch
+      # - light.drums  # temporarily red for the SEC championship; revert this PR
+      # - light.couch  # temporarily red for the SEC championship; revert this PR
       - light.keyboard
       - light.marble_lamp
-      - light.corner
+      # - light.corner  # temporarily red for the SEC championship; revert this PR
 
   - name: color_accent
     platform: circadian_lighting
