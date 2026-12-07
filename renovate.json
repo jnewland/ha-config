@@ -8,6 +8,12 @@
   "prHourlyLimit": 0,
   "packageRules": [
     {
+      "description": "Vendored integrations are re-synced by script/sync-components, which resets their manifest requirements to upstream's pins. Library versions follow the integration release instead.",
+      "matchFileNames": ["custom_components/**/manifest.json"],
+      "matchDatasources": ["pypi"],
+      "enabled": false
+    },
+    {
       "matchPackageNames": ["homeassistant", "homeassistant/home-assistant"],
       "groupName": "home-assistant",
       "addLabels": ["deploy", "deploy:auto-merge"],
