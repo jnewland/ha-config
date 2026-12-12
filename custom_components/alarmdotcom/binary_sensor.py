@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Generic
 
 import _pyalarmdotcomajax as pyadc
@@ -84,27 +85,46 @@ async def async_setup_entry(
         )
 
     camera_ids = {camera.id for camera in hub.api.cameras}
+    camera_names: dict[str, str] = {}
+    camera_discovery_complete = False
     if (session := config_entry.runtime_data.camera_session) is not None:
         try:
-            camera_ids.update(str(camera["id"]) for camera in await session.get_camera_list())
-        except Exception:
-            # Video account permissions must never prevent security sensors loading.
-            log.debug("Camera analytics discovery unavailable; security sensors continue.")
+            cameras = await session.get_camera_list()
+            camera_names = {
+                str(camera["id"]): str(camera.get("description") or camera["id"])
+                for camera in cameras
+            }
+            camera_ids.update(camera_names)
+            camera_discovery_complete = True
+        except Exception as err:
+            # A transient discovery error must not delete existing detection entities.
+            # Do not log the exception text, which may contain account data.
+            log.warning(
+                "Camera analytics discovery unavailable (%s); existing detection entities will be preserved.",
+                type(err).__name__,
+            )
     entities.extend(
-        CameraDetectionSensor(hub, resource_id, classification)
+        CameraDetectionSensor(hub, resource_id, classification, camera_name=camera_names.get(resource_id))
         for resource_id in sorted(camera_ids)
         for classification in ("person", "vehicle", "animal", "package")
     )
     if camera_ids:
+        # Correlate analytics without logging a camera name or account/device ID.
+        sources = {key: index for index, key in enumerate(sorted(camera_ids), 1)}
         config_entry.async_on_unload(hub.api.events.subscribe(
-            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, log_camera_detection, ids=sorted(camera_ids),
+            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, partial(log_camera_detection, sources=sources), ids=sorted(camera_ids),
         ))
     async_add_entities(entities)
 
     current_entity_ids = {entity.entity_id for entity in entities}
     current_unique_ids = {uid for uid in (entity.unique_id for entity in entities) if uid is not None}
     await cleanup_orphaned_entities_and_devices(
-        hass, config_entry, current_entity_ids, current_unique_ids, "binary_sensor"
+        hass, config_entry, current_entity_ids, current_unique_ids, "binary_sensor",
+        preserve_unique_id_suffixes=(
+            () if camera_discovery_complete else (
+                "_person_detected", "_vehicle_detected", "_animal_detected", "_package_detected",
+            )
+        ),
     )
 
 #
@@ -150,13 +170,13 @@ def supported_fn(hub: AlarmHub, resource_id: str) -> bool:
     return resource.attributes.device_type not in SENSOR_SUBTYPE_BLACKLIST
 
 @callback
-def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
+def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool | None:
     """Return the state of the binary sensor."""
 
     resource = hub.api.sensors.get(sensor_id) or hub.api.water_sensors.get(sensor_id)
 
-    if resource is None or resource.attributes.state == pyadc.sensor.SensorState.UNKNOWN:
-        return False
+    if resource is None:
+        return None
 
     # Glass-break detectors may retain a stale activated state after restoration.
     # The explicit normal status reported by the panel takes precedence.
@@ -166,7 +186,14 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
     ) and resource.attributes.open_closed_status == 3:
         return False
 
-    return (resource.attributes.state.value % 2) == 0
+    # OPENED_CLOSED describes a transition, not a confirmed final state.
+    # Unknown or ambiguous REST values must not masquerade as a closed door.
+    state = pyadc.sensor.SensorState
+    if resource.attributes.state in (state.OPEN, state.ACTIVE, state.WET, state.LOW, state.ISSUE):
+        return True
+    if resource.attributes.state in (state.CLOSED, state.IDLE, state.DRY, state.FULL, state.OK):
+        return False
+    return None
 
 @callback
 def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | None:
@@ -209,8 +236,8 @@ def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | 
         pyadc.sensor.SensorSubtype.SMOKE_DETECTOR: BinarySensorDeviceClass.SMOKE,
         pyadc.sensor.SensorSubtype.CO_DETECTOR: BinarySensorDeviceClass.CO,
         pyadc.sensor.SensorSubtype.PANIC_BUTTON: BinarySensorDeviceClass.SAFETY,
-        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR: BinarySensorDeviceClass.VIBRATION,
-        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR: BinarySensorDeviceClass.VIBRATION,
+        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR: getattr(BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION),
+        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR: getattr(BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION),
         pyadc.sensor.SensorSubtype.MOTION_SENSOR: BinarySensorDeviceClass.MOTION,
         pyadc.sensor.SensorSubtype.PANEL_MOTION_SENSOR: BinarySensorDeviceClass.MOTION,
         pyadc.sensor.SensorSubtype.FIXED_PANIC: BinarySensorDeviceClass.SAFETY,
@@ -259,7 +286,7 @@ class AdcBinarySensorEntityDescription(
 ):
     """Base Alarm.com binary sensor entity description."""
 
-    is_on_fn: Callable[[AlarmHub, str], bool]
+    is_on_fn: Callable[[AlarmHub, str], bool | None]
     """Return whether the binary sensor is on."""
     device_class_fn: Callable[[AlarmHub, str], BinarySensorDeviceClass | None]
     """Return the device class for the binary sensor."""
