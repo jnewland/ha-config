@@ -43,7 +43,7 @@ jobs:
 
   update-branch:
     if: github.event_name == 'pull_request'
-    uses: jnewland/.github/.github/workflows/update-branch.yaml@9cb74ffde4b52168439870ab437669347f3dcc07 # main
+    uses: jnewland/.github/.github/workflows/update-branch.yaml@c21f89ff899c88c3eddb3ba4c6a8ca5e7b542a5e # main
     concurrency: update-branch-main
     with:
       pull_number: ${{ github.event.pull_request.number }}
