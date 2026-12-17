@@ -93,6 +93,27 @@ def code_format_fn(hub: AlarmHub) -> CodeFormat | None:
     return CodeFormat.NUMBER if re.fullmatch(r"\d+", str(arm_code)) else CodeFormat.TEXT
 
 
+def _rejection_message(command: str, reason: str | None, controller: PartitionController, partition_id: str) -> str:
+    """Explain a declined panel command without repeating Alarm.com's text, which can name zones or the account."""
+
+    partition = controller.get(partition_id)
+    needs_clear = bool(command != DISARM and partition and partition.attributes.needs_clear_issues_prompt)
+    if reason == "uncleared_issues" or (reason is None and needs_clear):
+        return (
+            f"Alarm.com declined the '{command}' command because the system has issues that must be acknowledged "
+            "before arming. Open the Alarm.com app or website, review and clear them, then try again."
+        )
+    if reason == "open_zone":
+        return (
+            f"Alarm.com declined the '{command}' command because the system is not ready to arm. Close any open "
+            "doors or windows and check the panel status before trying again."
+        )
+    return (
+        f"Alarm.com declined the '{command}' command (422) without a recognized reason. Check whether the same "
+        "mode arms from the Alarm.com website right now, then try again."
+    )
+
+
 @callback
 def extra_state_attributes(hub: AlarmHub, partition_id: str) -> Mapping[str, Any]:
     """Collect extra state attributes."""
@@ -101,6 +122,7 @@ def extra_state_attributes(hub: AlarmHub, partition_id: str) -> Mapping[str, Any
 
     return {
         "uncleared_issues": resource.attributes.needs_clear_issues_prompt,
+        "state_conflict": resource.attributes.state_conflict,
     }
 
 
@@ -110,7 +132,7 @@ def state_fn(hub: AlarmHub, partition_id: str) -> AlarmControlPanelState | None:
 
     resource = hub.api.partitions[partition_id]
 
-    if resource.attributes.is_malfunctioning:
+    if resource.attributes.is_malfunctioning or resource.attributes.state_conflict:
         return None
 
     # Mapping of PartitionState to AlarmControlPanelState
@@ -163,6 +185,13 @@ async def control_fn(
     config_options = hub.config_entry.options
     arm_code = config_options.get(CONF_ARM_CODE)
 
+    def enabled_options(mode: str) -> set[str]:
+        """Accept saved lists and legacy checkbox mappings without enabling false values."""
+        saved = config_options.get(mode)
+        if isinstance(saved, Mapping):
+            return {key for key, value in saved.items() if value is True}
+        return set(saved) if isinstance(saved, (tuple, list, set, frozenset)) else set()
+
     # HA core's _attr_code_format/_attr_code_arm_required (set in initiate_state()
     # from code_format_fn()) only validates that an entered code matches the
     # expected *format* (numeric vs text) before this function is ever called -
@@ -180,7 +209,7 @@ async def control_fn(
                 await controller.disarm(partition_id)
 
             elif command == ARM_AWAY:
-                cmd_options = config_options.get(CONF_ARM_AWAY, {})
+                cmd_options = enabled_options(CONF_ARM_AWAY)
                 await controller.arm_away(
                     partition_id,
                     force_bypass=CONF_FORCE_BYPASS in cmd_options,
@@ -189,7 +218,7 @@ async def control_fn(
                 )
 
             elif command == ARM_STAY:
-                cmd_options = config_options.get(CONF_ARM_HOME, {})
+                cmd_options = enabled_options(CONF_ARM_HOME)
                 await controller.arm_stay(
                     partition_id,
                     force_bypass=CONF_FORCE_BYPASS in cmd_options,
@@ -198,7 +227,7 @@ async def control_fn(
                 )
 
             elif command == ARM_NIGHT:
-                cmd_options = config_options.get(CONF_ARM_NIGHT, {})
+                cmd_options = enabled_options(CONF_ARM_NIGHT)
                 await controller.arm_night(
                     partition_id,
                     force_bypass=CONF_FORCE_BYPASS in cmd_options,
@@ -213,6 +242,17 @@ async def control_fn(
         raise InvalidStateError(
             "Alarm.com did not confirm the panel command in time. Check the panel before retrying."
         ) from None
+    except pyadc.CommandRejected as err:
+        raise InvalidStateError(_rejection_message(command, err.reason, controller, partition_id)) from err
+    except (pyadc.AuthenticationFailed, pyadc.NotAuthorized) as err:
+        # A rejected command arrives as an error document; 422 is Alarm.com declining the arming request
+        # (for example, the system is not ready to arm), not a sign-in problem.
+        if "422" in str(err):
+            raise InvalidStateError(
+                f"Alarm.com declined the '{command}' command (422). Check that the system is ready to arm "
+                "(no open doors or windows, no trouble conditions) and try again."
+            ) from err
+        raise InvalidStateError(f"Alarm.com refused the '{command}' command.") from err
     except (pyadc.ServiceUnavailable, pyadc.UnexpectedResponse, pyadc.UnsupportedOperation) as err:
         raise InvalidStateError(f"Failed to execute partition command '{command}'.") from err
 
@@ -277,7 +317,15 @@ class AdcAlarmControlPanelEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], A
         """Update entity state."""
 
         if isinstance(message, pyadc.ResourceEventMessage):
+            self._attr_supported_features = self.entity_description.supported_features_fn(self.controller, self.resource_id)
             self._attr_alarm_state = self.entity_description.state_fn(self.hub, self.resource_id)
+
+    @property
+    def extra_state_attributes(self) -> Mapping[str, Any]:
+        """Expose the current panel conflict flag to automations and diagnostics."""
+        if self.controller.get(self.resource_id) is None:
+            return {}
+        return extra_state_attributes(self.hub, self.resource_id)
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Send disarm command."""

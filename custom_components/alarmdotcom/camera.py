@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_time_interval
 from yarl import URL
 
+from .camera_api import CameraInventoryResponseError
 from .const import (
     CONF_CAMERA_STREAM_TRANSPORT,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL,
@@ -51,32 +52,14 @@ async def async_setup_entry(
         return
 
     try:
-        login_generation = camera_session.session_generation
         cameras = await camera_session.get_camera_list()
-    except aiohttp.ClientResponseError as err:
-        if err.status in (401, 403):
-            _LOGGER.warning("Camera list fetch unauthorized, attempting re-login.")
-            try:
-                await camera_session.ensure_login(login_generation)
-                cameras = await camera_session.get_camera_list()
-            except Exception as retry_err:
-                # A failed retry must not propagate: this is a separate platform from
-                # alarm_control_panel/sensor/etc, and accounts with no cameras configured
-                # (or with a persistent camera-specific auth issue) should still get their
-                # other entities. Previously an unhandled exception here could take down
-                # camera setup - and, per reports, leave the rest of the integration's
-                # entities unavailable too.
-                _LOGGER.error(
-                    "Camera list fetch failed after re-login attempt: %s. "
-                    "Skipping camera setup; other entities are unaffected.",
-                    retry_err,
-                )
-                return
-        else:
-            _LOGGER.error("Camera list fetch failed (%s), skipping.", err.status)
-            return
+    except CameraInventoryResponseError:
+        # The shared inventory reports this once.
+        return
     except Exception as err:
-        _LOGGER.error("Camera list fetch failed: %s, skipping.", err)
+        # Discovery and the bounded authentication retry are shared with the
+        # detection and event platforms. Never log server response contents.
+        _LOGGER.warning("Camera list fetch failed (%s); skipping camera setup.", type(err).__name__)
         return
 
     if not cameras:
@@ -189,7 +172,7 @@ class AlarmDotComCamera(Camera):
             except aiohttp.ClientResponseError as err:
                 if err.status in (401, 403):
                     _LOGGER.info(
-                        "WebRTC auth failure for camera %s (HTTP %s), re-authenticating.",
+                        "WebRTC auth failure for camera %s (HTTP %s), checking authentication.",
                         self._id,
                         err.status,
                     )
@@ -203,11 +186,9 @@ class AlarmDotComCamera(Camera):
                             # each independently re-authenticating.
                             await self._session.ensure_login(login_generation)
                         else:
-                            # Normal case: this camera is on the session shared with the
-                            # AlarmBridge (owns_session=False). repair_shared_session()
-                            # coordinates the swap to an independent session across all
-                            # cameras sharing it, so only one real login happens even
-                            # though all cameras' refresh timers tend to fire together.
+                            # A camera rejection does not prove account expiry.
+                            # Let the owning bridge check and repair shared auth;
+                            # retain its session and keep-alive lifecycle.
                             self._session = await self._session.repair_shared_session(
                                 login_generation
                             )
@@ -216,9 +197,9 @@ class AlarmDotComCamera(Camera):
 
                     except Exception as retry_err:
                         _LOGGER.error(
-                            "WebRTC re-login failed for camera %s: %s",
+                            "WebRTC auth recovery failed for camera %s: %s",
                             self._id,
-                            retry_err,
+                            type(retry_err).__name__,
                         )
                         self._webrtc_config = None
                         self.async_write_ha_state()
