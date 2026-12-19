@@ -30,9 +30,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import ConfigEntryCarrier
+from .const import DAMPER_POSITION_MAX_STEP
 from .coordinator import CarrierDataUpdateCoordinator
 from .entity import CarrierEntity, CarrierZoneEntity, async_add_entities_for_systems
-from .util import TIMESTAMP_TYPES
+from .util import TIMESTAMP_TYPES, indoor_burner_firing
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -355,6 +356,12 @@ def _system_entities(
     if carrier_system.config.uv_enabled:
         entities.append(
             UVLampRemainingSensor(
+                coordinator=coordinator, system_serial=carrier_system.profile.serial
+            )
+        )
+    if carrier_system.config.ventilator_enabled:
+        entities.append(
+            VentilatorRemainingSensor(
                 coordinator=coordinator, system_serial=carrier_system.profile.serial
             )
         )
@@ -924,6 +931,35 @@ class UVLampRemainingSensor(CarrierSensor):
         self._attr_available = True
 
 
+class VentilatorRemainingSensor(CarrierSensor):
+    """Ventilator (ERV/HRV) maintenance sensor represented as a remaining percentage."""
+
+    _attr_translation_key = "ventilator_remaining"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: CarrierDataUpdateCoordinator, system_serial: str) -> None:
+        """Initialize a ventilator remaining-life sensor.
+
+        Args:
+            coordinator: Coordinator that provides system telemetry.
+            system_serial: Carrier system serial for this entity.
+        """
+        super().__init__(
+            entity_name="Ventilator Remaining",
+            coordinator=coordinator,
+            system_serial=system_serial,
+        )
+
+    def _update_entity_attrs(self) -> None:
+        """Update ventilator remaining attrs from coordinator data."""
+        if self.carrier_system.status.ventilator_level is None:
+            self._attr_available = False
+            return
+        self._attr_native_value = 100 - self.carrier_system.status.ventilator_level
+        self._attr_available = True
+
+
 class TimestampSensor(CarrierSensor):
     """Timestamp sensor for coordinator refresh and websocket update moments."""
 
@@ -1077,9 +1113,16 @@ class IndoorUnitOperationalStatusSensor(CarrierSensor):
         )
 
     def _update_entity_attrs(self) -> None:
-        """Update indoor operational status attrs from coordinator data."""
-        self._attr_native_value = self.carrier_system.status.indoor_unit_operational_status
-        self._attr_available = self._attr_native_value is not None
+        """Update indoor operational status attrs from coordinator data.
+
+        Some modulating furnaces report ``off`` for a whole heat cycle, so a
+        furnace whose burner readings show it firing is reported as ``on``.
+        """
+        value = self.carrier_system.status.indoor_unit_operational_status
+        if value == "off" and indoor_burner_firing(self.carrier_system):
+            value = "on"
+        self._attr_native_value = value
+        self._attr_available = value is not None
 
 
 class OutdoorUnitVarSensor(CarrierSensor):
@@ -1148,6 +1191,17 @@ class IndoorUnitVarSensor(OutdoorUnitVarSensor):
         """
         return self.carrier_system.status.indoor_unit_operational_status
 
+    def _update_entity_attrs(self) -> None:
+        """Update the furnace's firing rate.
+
+        Some modulating furnaces report ``off`` for a whole heat cycle. While
+        the burner readings show the furnace firing, the rate is unknown
+        rather than 0 %.
+        """
+        super()._update_entity_attrs()
+        if self._operational_status() == "off" and indoor_burner_firing(self.carrier_system):
+            self._attr_native_value = None
+
 
 class CarrierUnitSensor(CarrierSensor):
     """Numeric reading from a Carrier indoor or outdoor unit, defined by a description."""
@@ -1187,7 +1241,11 @@ class CarrierUnitSensor(CarrierSensor):
 
 
 class ZoneDamperPositionSensor(CarrierZoneSensor):
-    """Sensor for how far open a zone's damper is."""
+    """Sensor for how far open a zone's damper is, as a percentage.
+
+    Carrier reports the damper as a step from 0 (fully closed) to 15 (fully open);
+    the sensor converts it to 0-100 %.
+    """
 
     _attr_translation_key = "zone_damper_position"
     _attr_native_unit_of_measurement = PERCENTAGE
@@ -1215,8 +1273,14 @@ class ZoneDamperPositionSensor(CarrierZoneSensor):
 
     def _update_entity_attrs(self) -> None:
         """Update damper position attrs from coordinator data."""
-        self._attr_native_value = self._status_zone.damper_position
-        self._attr_available = self._attr_native_value is not None
+        step = self._status_zone.damper_position
+        if step is None:
+            self._attr_native_value = None
+            self._attr_available = False
+            return
+        step = min(max(step, 0), DAMPER_POSITION_MAX_STEP)
+        self._attr_native_value = round(step * 100 / DAMPER_POSITION_MAX_STEP)
+        self._attr_available = True
 
 
 class ZoneConditioningSensor(CarrierZoneSensor):
