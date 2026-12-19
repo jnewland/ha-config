@@ -65,6 +65,24 @@
     }
   },
   "entity": {
+    "climate": {
+      "thermostat": {
+        "name": "{zone_name}",
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "home": "Home",
+              "away": "Away",
+              "sleep": "Sleep",
+              "wake": "Wake",
+              "manual": "Manual",
+              "vacation": "Vacation",
+              "resume": "Resume"
+            }
+          }
+        }
+      }
+    },
     "binary_sensor": {
       "online": {
         "name": "Online"
@@ -74,6 +92,9 @@
       },
       "humidifier_running": {
         "name": "Humidifier Running"
+      },
+      "burner": {
+        "name": "Burner"
       },
       "indoor_unit_lockout": {
         "name": "Indoor Unit Lockout"
@@ -105,6 +126,9 @@
       },
       "uv_lamp_remaining": {
         "name": "UV Lamp Remaining"
+      },
+      "ventilator_remaining": {
+        "name": "Ventilator Remaining"
       },
       "airflow": {
         "name": "Airflow"

@@ -1,5 +1,22 @@
 {
   "entity": {
+    "climate": {
+      "thermostat": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "home": "mdi:home",
+              "away": "mdi:account-arrow-right",
+              "sleep": "mdi:bed",
+              "wake": "mdi:weather-sunset-up",
+              "manual": "mdi:hand-back-right",
+              "vacation": "mdi:airplane",
+              "resume": "mdi:calendar-sync"
+            }
+          }
+        }
+      }
+    },
     "binary_sensor": {
       "online": {
         "default": "mdi:wifi-strength-outline",
@@ -11,6 +28,12 @@
         "default": "mdi:air-humidifier-off",
         "state": {
           "on": "mdi:air-humidifier"
+        }
+      },
+      "burner": {
+        "default": "mdi:fire-off",
+        "state": {
+          "on": "mdi:fire"
         }
       },
       "indoor_unit_lockout": {
@@ -40,6 +63,9 @@
       },
       "uv_lamp_remaining": {
         "default": "mdi:lightbulb-fluorescent-tube-outline"
+      },
+      "ventilator_remaining": {
+        "default": "mdi:hvac"
       },
       "airflow": {
         "default": "mdi:fan"
