@@ -2,13 +2,16 @@
 
 from homeassistant.const import CONF_PASSWORD, CONF_UNIQUE_ID, CONF_USERNAME, Platform
 
-VERSION: str = "3.3.2"
+VERSION: str = "3.7.5"
 
 # Configuration Constants
 DOMAIN: str = "ha_carrier"
 
 # Integration Setting Constants
 CONFIG_FLOW_VERSION: int = 3
+# 2: the outdoor unit's compressor speed sensor moved from key outdoor_fan_speed
+# to compressor_speed (outdoor_fan_speed now reports the outdoor fan).
+CONFIG_FLOW_MINOR_VERSION: int = 2
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.SENSOR,
@@ -109,3 +112,6 @@ PROGRAM_READBACK_DELAY_S = 45
 # Cancelling system Vacation takes minutes to show in a full read (live: still on right
 # after the write, off within ~5 minutes), so read again after this.
 VACATION_READBACK_DELAY_S = 300
+# Carrier reports a zone damper as one of 16 steps, 0 (fully closed) through 15 (fully open),
+# not a percentage.
+DAMPER_POSITION_MAX_STEP: int = 15

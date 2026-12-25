@@ -18,6 +18,7 @@ from homeassistant.const import (
     PERCENTAGE,
     REVOLUTIONS_PER_MINUTE,
     EntityCategory,
+    UnitOfElectricCurrent,
     UnitOfElectricPotential,
     UnitOfEnergy,
     UnitOfPressure,
@@ -30,9 +31,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from . import ConfigEntryCarrier
+from .const import DAMPER_POSITION_MAX_STEP
 from .coordinator import CarrierDataUpdateCoordinator
 from .entity import CarrierEntity, CarrierZoneEntity, async_add_entities_for_systems
-from .util import TIMESTAMP_TYPES
+from .util import TIMESTAMP_TYPES, indoor_burner_firing
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -120,22 +122,22 @@ class CarrierUnitSensorDescription(SensorEntityDescription):
     """Describes a numeric reading from a Carrier indoor or outdoor unit.
 
     Attributes:
-        value_fn: Returns the reading for a system, or None when Carrier has
-            not reported it.
+        value_fn: Returns the reading (a number, or text for the outdoor unit
+            mode) for a system, or None when Carrier has not reported it.
         outdoor_only: Create the sensor only for systems with an outdoor unit.
         system_temperature_unit: The reading is in the system's configured
             temperature unit (Fahrenheit or Celsius), which sets the native unit.
     """
 
-    value_fn: Callable[[System], float | int | None]
+    value_fn: Callable[[System], float | int | str | None]
     outdoor_only: bool = False
     system_temperature_unit: bool = False
 
 
 def _unit_value(
     unit_fn: Callable[[System], StatusUnit | None],
-    field: Callable[[StatusUnit], float | int | None],
-) -> Callable[[System], float | int | None]:
+    field: Callable[[StatusUnit], float | int | str | None],
+) -> Callable[[System], float | int | str | None]:
     """Build a value function that reads one field from a unit, if present.
 
     Args:
@@ -143,22 +145,37 @@ def _unit_value(
         field: Reads the value from the unit.
 
     Returns:
-        Callable[[System], float | int | None]: The value function.
+        Callable[[System], float | int | str | None]: The value function.
     """
 
-    def _value(system: System) -> float | int | None:
+    def _value(system: System) -> float | int | str | None:
         """Return the unit field, or None when the unit is missing.
 
         Args:
             system: Carrier system.
 
         Returns:
-            float | int | None: The reading.
+            float | int | str | None: The reading.
         """
         unit = unit_fn(system)
         return None if unit is None else field(unit)
 
     return _value
+
+
+def _text(value: object) -> str | None:
+    """Return a non-blank text value, or None for anything else.
+
+    Carrier can send a placeholder object (such as ``{}``) instead of text
+    for a reading it does not have; that must not become the sensor state.
+
+    Args:
+        value: Value read by carrier_api.
+
+    Returns:
+        str | None: The text, or None when it is not non-blank text.
+    """
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def _blower_speed(system: System) -> float | int | None:
@@ -176,9 +193,11 @@ def _blower_speed(system: System) -> float | int | None:
     return system.status.blower_rpm
 
 
-# Outdoor-unit refrigerant readings arrive only in diagnostic-device-info
-# websocket messages, so they stay unavailable on systems that never send those;
-# hence disabled by default. Temperatures follow the system's configured unit.
+# Outdoor-unit readings are not reported by every system, and several (line
+# current, discharge pressure and superheat, outdoor fan speed, DC bus voltage,
+# inverter temperature) arrive only in websocket messages, so they can stay
+# unavailable; hence disabled by default. Temperatures follow the system's
+# configured unit, except the inverter temperature, which Carrier tags as °F.
 UNIT_SENSORS: tuple[CarrierUnitSensorDescription, ...] = (
     CarrierUnitSensorDescription(
         key="blower_speed",
@@ -189,6 +208,16 @@ UNIT_SENSORS: tuple[CarrierUnitSensorDescription, ...] = (
         value_fn=_blower_speed,
     ),
     CarrierUnitSensorDescription(
+        key="compressor_speed",
+        translation_key="compressor_speed",
+        native_unit_of_measurement=REVOLUTIONS_PER_MINUTE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.compressor_rpm),
+    ),
+    CarrierUnitSensorDescription(
         key="outdoor_fan_speed",
         translation_key="outdoor_fan_speed",
         native_unit_of_measurement=REVOLUTIONS_PER_MINUTE,
@@ -196,7 +225,7 @@ UNIT_SENSORS: tuple[CarrierUnitSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
         outdoor_only=True,
-        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.compressor_rpm),
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.outdoor_fan_rpm),
     ),
     CarrierUnitSensorDescription(
         key="outdoor_coil_temperature",
@@ -243,10 +272,11 @@ UNIT_SENSORS: tuple[CarrierUnitSensorDescription, ...] = (
         value_fn=_unit_value(_outdoor_unit, lambda unit: unit.suction_pressure),
     ),
     CarrierUnitSensorDescription(
-        # A temperature difference, not a temperature: no device class, so Home
-        # Assistant does not apply an absolute °F/°C conversion to it.
+        # A temperature difference, not a temperature: Home Assistant converts it
+        # between °F and °C as a difference, not with the absolute offset.
         key="suction_superheat",
         translation_key="suction_superheat",
+        device_class=SensorDeviceClass.TEMPERATURE_DELTA,
         system_temperature_unit=True,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
@@ -265,6 +295,85 @@ UNIT_SENSORS: tuple[CarrierUnitSensorDescription, ...] = (
         entity_registry_enabled_default=False,
         outdoor_only=True,
         value_fn=_unit_value(_outdoor_unit, lambda unit: unit.line_voltage),
+    ),
+    CarrierUnitSensorDescription(
+        key="line_current",
+        translation_key="line_current",
+        device_class=SensorDeviceClass.CURRENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.line_current),
+    ),
+    CarrierUnitSensorDescription(
+        key="discharge_pressure",
+        translation_key="discharge_pressure",
+        device_class=SensorDeviceClass.PRESSURE,
+        native_unit_of_measurement=UnitOfPressure.PSI,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.discharge_pressure),
+    ),
+    CarrierUnitSensorDescription(
+        key="discharge_superheat",
+        translation_key="discharge_superheat",
+        device_class=SensorDeviceClass.TEMPERATURE_DELTA,
+        system_temperature_unit=True,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.discharge_superheat),
+    ),
+    CarrierUnitSensorDescription(
+        # Carrier's raw electronic expansion valve position, not a percentage.
+        key="expansion_valve_position",
+        translation_key="expansion_valve_position",
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.expansion_valve_position),
+    ),
+    CarrierUnitSensorDescription(
+        key="dc_bus_voltage",
+        translation_key="dc_bus_voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.dc_bus_voltage),
+    ),
+    CarrierUnitSensorDescription(
+        key="inverter_temperature",
+        translation_key="inverter_temperature",
+        device_class=SensorDeviceClass.TEMPERATURE,
+        native_unit_of_measurement=UnitOfTemperature.FAHRENHEIT,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: unit.inverter_temperature),
+    ),
+    CarrierUnitSensorDescription(
+        # Carrier's text, for example "heating" or "off"; the full set is not
+        # documented, so this is a plain text sensor rather than an enum.
+        key="outdoor_unit_mode",
+        translation_key="outdoor_unit_mode",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        outdoor_only=True,
+        value_fn=_unit_value(_outdoor_unit, lambda unit: _text(unit.operating_mode)),
     ),
 )
 
@@ -346,6 +455,13 @@ def _system_entities(
                 coordinator=coordinator, system_serial=carrier_system.profile.serial
             )
         )
+    # A fan coil with electric heat reports its heat stage as idu.opstat text.
+    if indoor_unit is not None and indoor_unit.type == ELECTRIC_FAN_COIL_TYPE:
+        entities.append(
+            ElectricHeatStageSensor(
+                coordinator=coordinator, system_serial=carrier_system.profile.serial
+            )
+        )
     if carrier_system.config.humidifier_enabled:
         entities.append(
             HumidifierRemainingSensor(
@@ -355,6 +471,12 @@ def _system_entities(
     if carrier_system.config.uv_enabled:
         entities.append(
             UVLampRemainingSensor(
+                coordinator=coordinator, system_serial=carrier_system.profile.serial
+            )
+        )
+    if carrier_system.config.ventilator_enabled:
+        entities.append(
+            VentilatorRemainingSensor(
                 coordinator=coordinator, system_serial=carrier_system.profile.serial
             )
         )
@@ -924,6 +1046,35 @@ class UVLampRemainingSensor(CarrierSensor):
         self._attr_available = True
 
 
+class VentilatorRemainingSensor(CarrierSensor):
+    """Ventilator (ERV/HRV) maintenance sensor represented as a remaining percentage."""
+
+    _attr_translation_key = "ventilator_remaining"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: CarrierDataUpdateCoordinator, system_serial: str) -> None:
+        """Initialize a ventilator remaining-life sensor.
+
+        Args:
+            coordinator: Coordinator that provides system telemetry.
+            system_serial: Carrier system serial for this entity.
+        """
+        super().__init__(
+            entity_name="Ventilator Remaining",
+            coordinator=coordinator,
+            system_serial=system_serial,
+        )
+
+    def _update_entity_attrs(self) -> None:
+        """Update ventilator remaining attrs from coordinator data."""
+        if self.carrier_system.status.ventilator_level is None:
+            self._attr_available = False
+            return
+        self._attr_native_value = 100 - self.carrier_system.status.ventilator_level
+        self._attr_available = True
+
+
 class TimestampSensor(CarrierSensor):
     """Timestamp sensor for coordinator refresh and websocket update moments."""
 
@@ -1077,9 +1228,16 @@ class IndoorUnitOperationalStatusSensor(CarrierSensor):
         )
 
     def _update_entity_attrs(self) -> None:
-        """Update indoor operational status attrs from coordinator data."""
-        self._attr_native_value = self.carrier_system.status.indoor_unit_operational_status
-        self._attr_available = self._attr_native_value is not None
+        """Update indoor operational status attrs from coordinator data.
+
+        Some modulating furnaces report ``off`` for a whole heat cycle, so a
+        furnace whose burner readings show it firing is reported as ``on``.
+        """
+        value = self.carrier_system.status.indoor_unit_operational_status
+        if value == "off" and indoor_burner_firing(self.carrier_system):
+            value = "on"
+        self._attr_native_value = value
+        self._attr_available = value is not None
 
 
 class OutdoorUnitVarSensor(CarrierSensor):
@@ -1148,6 +1306,62 @@ class IndoorUnitVarSensor(OutdoorUnitVarSensor):
         """
         return self.carrier_system.status.indoor_unit_operational_status
 
+    def _update_entity_attrs(self) -> None:
+        """Update the furnace's firing rate.
+
+        Some modulating furnaces report ``off`` for a whole heat cycle. While
+        the burner readings show the furnace firing, the rate is unknown
+        rather than 0 %.
+        """
+        super()._update_entity_attrs()
+        if self._operational_status() == "off" and indoor_burner_firing(self.carrier_system):
+            self._attr_native_value = None
+
+
+# Indoor unit type (``idu.type``) of a fan coil with electric heat strips.
+ELECTRIC_FAN_COIL_TYPE: str = "fancoilelectric"
+# ``idu.opstat`` of an electric fan coil: the electric heat stage it runs.
+ELECTRIC_HEAT_STAGES: dict[str, int] = {"off": 0, "low": 1, "med": 2, "medium": 2, "high": 3}
+
+
+class ElectricHeatStageSensor(CarrierSensor):
+    """Sensor for the electric heat stage of a fan coil with heat strips.
+
+    Carrier reports the stage as the indoor unit's operational status text
+    (``off``, ``low``, ``med``, ``high``); the sensor turns it into 0-3 so it
+    can be graphed and used in numeric conditions. The strips also run
+    briefly during a heat pump's defrost, to temper the air.
+    """
+
+    _attr_translation_key = "electric_heat_stage"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: CarrierDataUpdateCoordinator, system_serial: str) -> None:
+        """Initialize an electric heat stage sensor.
+
+        Args:
+            coordinator: Coordinator that provides system telemetry.
+            system_serial: Carrier system serial for this entity.
+        """
+        super().__init__(
+            entity_name="Electric Heat Stage",
+            coordinator=coordinator,
+            system_serial=system_serial,
+        )
+
+    def _update_entity_attrs(self) -> None:
+        """Update the stage from the indoor unit's operational status.
+
+        A status that is not one of the known stages leaves the sensor
+        unavailable rather than guessing a stage.
+        """
+        value = self.carrier_system.status.indoor_unit_operational_status
+        stage = ELECTRIC_HEAT_STAGES.get(value.lower()) if isinstance(value, str) else None
+        if stage is None and value is not None:
+            _LOGGER.debug("Unrecognized electric fan coil status %r", value)
+        self._attr_native_value = stage
+        self._attr_available = stage is not None
+
 
 class CarrierUnitSensor(CarrierSensor):
     """Numeric reading from a Carrier indoor or outdoor unit, defined by a description."""
@@ -1187,7 +1401,11 @@ class CarrierUnitSensor(CarrierSensor):
 
 
 class ZoneDamperPositionSensor(CarrierZoneSensor):
-    """Sensor for how far open a zone's damper is."""
+    """Sensor for how far open a zone's damper is, as a percentage.
+
+    Carrier reports the damper as a step from 0 (fully closed) to 15 (fully open);
+    the sensor converts it to 0-100 %.
+    """
 
     _attr_translation_key = "zone_damper_position"
     _attr_native_unit_of_measurement = PERCENTAGE
@@ -1215,8 +1433,14 @@ class ZoneDamperPositionSensor(CarrierZoneSensor):
 
     def _update_entity_attrs(self) -> None:
         """Update damper position attrs from coordinator data."""
-        self._attr_native_value = self._status_zone.damper_position
-        self._attr_available = self._attr_native_value is not None
+        step = self._status_zone.damper_position
+        if step is None:
+            self._attr_native_value = None
+            self._attr_available = False
+            return
+        step = min(max(step, 0), DAMPER_POSITION_MAX_STEP)
+        self._attr_native_value = round(step * 100 / DAMPER_POSITION_MAX_STEP)
+        self._attr_available = True
 
 
 class ZoneConditioningSensor(CarrierZoneSensor):
