@@ -49,6 +49,7 @@ from .const import (
 from .coordinator import CarrierDataUpdateCoordinator
 from .entity import CarrierZoneEntity, async_add_entities_for_systems
 from .entry_level_climate import build_entry_level_entities
+from .util import indoor_burner_firing
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
 
@@ -61,6 +62,11 @@ PARALLEL_UPDATES = 1
 # cooling set point while the system is in heat mode), so the zone alone cannot
 # tell HA whether equipment is actually heating or cooling.
 EQUIPMENT_IDLE_STATUSES: frozenset[str] = frozenset({"off", "idle"})
+
+# Outdoor unit operational status (``odu.opstat``) while a heat pump defrosts
+# its coil. The zones keep reporting heat demand and the blower keeps running
+# (with electric heat tempering the air on systems that have it).
+OUTDOOR_UNIT_DEFROST_STATUS: str = "defrost"
 
 BASE_SUPPORT_FLAGS: ClimateEntityFeature = (
     ClimateEntityFeature.TURN_ON
@@ -217,8 +223,10 @@ class CarrierClimate(CarrierZoneEntity, NativeClimateCompat, ClimateEntity):
                 self._config_zone.name,
                 self._status_zone.current_status_activity_type,
             )
-            return self._status_zone.current_status_activity_type.value
-        return current_activity.type.value
+            status_type = self._status_zone.current_status_activity_type
+            # None when Carrier reports an activity carrier_api doesn't know.
+            return status_type.value if status_type is not None else None
+        return current_activity.type.value if current_activity.type is not None else None
 
     def _equipment_idle(self) -> bool:
         """Return whether both the indoor and outdoor units report not running.
@@ -227,10 +235,18 @@ class CarrierClimate(CarrierZoneEntity, NativeClimateCompat, ClimateEntity):
         systems that do not publish unit operational statuses keep the action
         derived from the zone's conditioning.
 
+        Some indoor units, such as modulating furnaces, report ``idu.opstat``
+        as ``off`` for their whole heat cycle. Indoor airflow is therefore
+        taken as proof the equipment is running, whatever the statuses say,
+        and so is a firing burner.
+
         Returns:
-            True when both unit operational statuses are known and idle.
+            True when both unit operational statuses are known and idle, no
+            indoor airflow is reported and the burner is not firing.
         """
         status = self.carrier_system.status
+        if status.airflow_cfm or indoor_burner_firing(self.carrier_system):
+            return False
         unit_statuses = (
             status.outdoor_unit_operational_status,
             status.indoor_unit_operational_status,
@@ -238,6 +254,18 @@ class CarrierClimate(CarrierZoneEntity, NativeClimateCompat, ClimateEntity):
         return all(
             isinstance(unit_status, str) and unit_status.lower() in EQUIPMENT_IDLE_STATUSES
             for unit_status in unit_statuses
+        )
+
+    def _outdoor_unit_defrosting(self) -> bool:
+        """Return whether the outdoor unit reports that it is defrosting.
+
+        Returns:
+            True when ``odu.opstat`` is ``defrost`` (any case).
+        """
+        outdoor_status = self.carrier_system.status.outdoor_unit_operational_status
+        return (
+            isinstance(outdoor_status, str)
+            and outdoor_status.lower() == OUTDOOR_UNIT_DEFROST_STATUS
         )
 
     def _update_entity_attrs(self) -> None:
@@ -284,11 +312,24 @@ class CarrierClimate(CarrierZoneEntity, NativeClimateCompat, ClimateEntity):
         else:
             self._attr_hvac_action = HVACAction.FAN
 
-        if (
+        # A zone keeps demand the system mode cannot act on (cooling demand
+        # while in heat mode, or the reverse); that is never real conditioning.
+        if (hvac_mode == HVACMode.HEAT and self._attr_hvac_action == HVACAction.COOLING) or (
+            hvac_mode == HVACMode.COOL and self._attr_hvac_action == HVACAction.HEATING
+        ):
+            self._attr_hvac_action = (
+                HVACAction.IDLE if self._status_zone.fan == FanModes.OFF else HVACAction.FAN
+            )
+        elif (
             self._attr_hvac_action in (HVACAction.HEATING, HVACAction.COOLING)
             and self._equipment_idle()
         ):
             self._attr_hvac_action = HVACAction.IDLE
+
+        # The defrost is system-wide; show it on the zones that are heating.
+        # A zone that is not calling for heat stays idle.
+        if self._attr_hvac_action == HVACAction.HEATING and self._outdoor_unit_defrosting():
+            self._attr_hvac_action = HVACAction.DEFROSTING
 
         if temperature_unit == UnitOfTemperature.CELSIUS:
             self._attr_target_temperature_step = PRECISION_HALVES
@@ -328,6 +369,9 @@ class CarrierClimate(CarrierZoneEntity, NativeClimateCompat, ClimateEntity):
                 self._status_zone.current_status_activity_type,
             )
             self._attr_fan_mode = None
+        elif current_activity.fan is None:
+            # A fan mode carrier_api doesn't know: show none rather than guess.
+            self._attr_fan_mode = None
         elif current_activity.fan == FanModes.OFF:
             self._attr_fan_mode = FAN_AUTO
         else:
@@ -354,6 +398,7 @@ class Thermostat(CarrierClimate):
     _enable_turn_on_off_backwards_compatibility = False
     _attr_max_humidity = MAX_HUMIDITY
     _attr_min_humidity = MIN_HUMIDITY
+    _attr_translation_key = "thermostat"
 
     def __init__(
         self,
@@ -389,7 +434,11 @@ class Thermostat(CarrierClimate):
         ]
         self._attr_fan_modes.append(FAN_AUTO)
         self._attr_hvac_modes = hvac_modes
-        self._attr_preset_modes = [activity.type.value for activity in self._config_zone.activities]
+        self._attr_preset_modes = [
+            activity.type.value
+            for activity in self._config_zone.activities
+            if activity.type is not None
+        ]
         self._attr_preset_modes.append("resume")
         if self.carrier_system.config.humidifier_enabled:
             self._attr_supported_features |= ClimateEntityFeature.TARGET_HUMIDITY
@@ -524,7 +573,7 @@ class Thermostat(CarrierClimate):
         _LOGGER.debug("set_fan_mode; fan_mode: %s", fan_mode)
         selected_fan_mode = FanModes.OFF if fan_mode == FAN_AUTO else FanModes(fan_mode)
         current_activity = self._current_activity()
-        if current_activity is None:
+        if current_activity is None or current_activity.type is None:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="current_activity_unavailable"
             )
@@ -648,6 +697,10 @@ class Thermostat(CarrierClimate):
                     translation_key="activity_not_configured",
                     translation_placeholders={"activity": str(requested)},
                 )
+        if current.type is None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="current_activity_unavailable"
+            )
         is_current_activity = current_activity is not None and current.type == current_activity.type
 
         heat_set_point = kwargs.get(ATTR_TARGET_TEMP_LOW)
@@ -725,9 +778,10 @@ class Thermostat(CarrierClimate):
                 activity.type.value: {
                     "htsp": activity.heat_set_point,
                     "clsp": activity.cool_set_point,
-                    "fan": activity.fan.value,
+                    "fan": activity.fan.value if activity.fan is not None else None,
                 }
                 for activity in self._config_zone.activities
+                if activity.type is not None
             },
         }
 

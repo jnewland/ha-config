@@ -1,5 +1,22 @@
 {
   "entity": {
+    "climate": {
+      "thermostat": {
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "home": "mdi:home",
+              "away": "mdi:account-arrow-right",
+              "sleep": "mdi:bed",
+              "wake": "mdi:weather-sunset-up",
+              "manual": "mdi:hand-back-right",
+              "vacation": "mdi:airplane",
+              "resume": "mdi:calendar-sync"
+            }
+          }
+        }
+      }
+    },
     "binary_sensor": {
       "online": {
         "default": "mdi:wifi-strength-outline",
@@ -11,6 +28,12 @@
         "default": "mdi:air-humidifier-off",
         "state": {
           "on": "mdi:air-humidifier"
+        }
+      },
+      "burner": {
+        "default": "mdi:fire-off",
+        "state": {
+          "on": "mdi:fire"
         }
       },
       "indoor_unit_lockout": {
@@ -41,6 +64,9 @@
       "uv_lamp_remaining": {
         "default": "mdi:lightbulb-fluorescent-tube-outline"
       },
+      "ventilator_remaining": {
+        "default": "mdi:hvac"
+      },
       "airflow": {
         "default": "mdi:fan"
       },
@@ -59,8 +85,14 @@
       "idu_var": {
         "default": "mdi:percent-box"
       },
+      "electric_heat_stage": {
+        "default": "mdi:radiator"
+      },
       "blower_speed": {
         "default": "mdi:fan"
+      },
+      "compressor_speed": {
+        "default": "mdi:speedometer"
       },
       "outdoor_fan_speed": {
         "default": "mdi:fan"
@@ -82,6 +114,27 @@
       },
       "line_voltage": {
         "default": "mdi:flash"
+      },
+      "line_current": {
+        "default": "mdi:current-ac"
+      },
+      "discharge_pressure": {
+        "default": "mdi:gauge"
+      },
+      "discharge_superheat": {
+        "default": "mdi:thermometer-plus"
+      },
+      "expansion_valve_position": {
+        "default": "mdi:valve"
+      },
+      "dc_bus_voltage": {
+        "default": "mdi:current-dc"
+      },
+      "inverter_temperature": {
+        "default": "mdi:thermometer"
+      },
+      "outdoor_unit_mode": {
+        "default": "mdi:hvac"
       },
       "zone_damper_position": {
         "default": "mdi:valve"
