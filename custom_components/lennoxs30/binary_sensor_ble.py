@@ -1,21 +1,15 @@
 """Support for Lennoxs30 outdoor temperature sensor."""
 
-# pylint: disable=global-statement
-# pylint: disable=broad-except
-# pylint: disable=unused-argument
-# pylint: disable=line-too-long
 from __future__ import annotations
 
 import logging
 
-from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
-    BinarySensorEntity,
-)
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from lennoxs30api import LENNOX_BLE_COMMSTATUS_AVAILABLE, LENNOX_BLE_STATUS_INPUT_AVAILABLE, LennoxBle, lennox_system
 from lennoxs30api.lennox_ble import LennoxBleInput
+
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 
 from . import Manager
 from .base_entity import S30BaseEntityMixin
@@ -31,6 +25,8 @@ DOMAIN = "lennoxs30"
 class BleCommStatusBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
     """Entity for S30 connected to internet."""
 
+    _attr_name = "Comm status"
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -41,12 +37,11 @@ class BleCommStatusBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
         """Construct the object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = f"{self._system.name} {ble_device.deviceName} comm_status"
         self._ble_device: LennoxBle = ble_device
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass BleCommStatusBinarySensor myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass BleCommStatusBinarySensor entity [%s]", self.log_name)
         self._ble_device.register_on_update_callback(
             self.update_callback,
             [
@@ -58,7 +53,7 @@ class BleCommStatusBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
     def update_callback(self) -> None:
         """Process data change."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("update_callback BleCommStatusBinarySensor myname [%s]", self._myname)
+            _LOGGER.debug("update_callback BleCommStatusBinarySensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -70,11 +65,6 @@ class BleCommStatusBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, str]:
         """Return attributes."""
         return {"commStatus": self._ble_device.commStatus}
-
-    @property
-    def name(self) -> str:
-        """Return entity name."""
-        return self._myname
 
     @property
     def is_on(self) -> bool:
@@ -115,7 +105,7 @@ class BleBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
         """Create the object."""
         super().__init__(manager, system)
         self._hass: HomeAssistant = hass
-        self._myname: str = self._system.name + " " + ble_device.deviceName + " " + sensor_dict["name"]
+        self._attr_name = sensor_dict["name"]
         self._ble_device: LennoxBle = ble_device
         self._sensor_dict: dict = sensor_dict
         self._sensor_value: LennoxBleInput = sensor_value
@@ -125,7 +115,7 @@ class BleBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass BleBinarySensor myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass BleBinarySensor entity [%s]", self.log_name)
         self._ble_device.register_on_update_callback(self.commstatus_update, ["commStatus"])
         self._sensor_value.register_on_update_callback(self.sensor_value_update)
         if self._status_value is not None:
@@ -136,19 +126,19 @@ class BleBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
     def commstatus_update(self) -> None:
         """Process data change."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("commstatus_update BleBinarySensor myname [%s]", self._myname)
+            _LOGGER.debug("commstatus_update BleBinarySensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     def sensor_value_update(self) -> None:
         """Process value update."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("sensor_value_update BleBinarySensor myname [%s]", self._myname)
+            _LOGGER.debug("sensor_value_update BleBinarySensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     def status_value_update(self) -> None:
         """Process status value."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("status_value_update BleBinarySensor myname [%s]", self._myname)
+            _LOGGER.debug("status_value_update BleBinarySensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -158,11 +148,6 @@ class BleBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
             self._system,
             f"{UNIQUE_ID_SUFFIX_BLE}_{self._ble_device.ble_id}_{self._sensor_value.input_id}",
         )
-
-    @property
-    def name(self) -> str:
-        """Return entity name."""
-        return self._myname
 
     @property
     def is_on(self) -> bool:

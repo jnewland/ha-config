@@ -1,8 +1,5 @@
 """Integration Configuration."""
 
-# pylint: disable=attribute-defined-outside-init
-# pylint: disable=line-too-long
-# pylint: disable=missing-function-docstring
 from __future__ import annotations
 
 import ipaddress
@@ -10,30 +7,24 @@ import logging
 import re
 from typing import Any
 
+from lennoxs30api.s30api_async import LennoxCloudApiVersion, s30api_async
+from lennoxs30api.s30exception import EC_LOGIN, S30Exception
 import voluptuous as vol
+
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.const import (
-    CONF_EMAIL,
-    CONF_HOST,
-    CONF_PASSWORD,
-    CONF_PROTOCOL,
-    CONF_SCAN_INTERVAL,
-    CONF_TIMEOUT,
-)
+from homeassistant.const import CONF_EMAIL, CONF_HOST, CONF_PASSWORD, CONF_PROTOCOL, CONF_SCAN_INTERVAL, CONF_TIMEOUT
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import config_validation as cv
-from lennoxs30api.s30exception import EC_LOGIN, S30Exception
+from homeassistant.helpers import config_validation as cv, selector
 
 from . import Manager
 from .const import (
-    CONF_ALLERGEN_DEFENDER_SWITCH,
     CONF_APP_ID,
+    CONF_CLOUD_API_VERSION,
     CONF_CLOUD_CONNECTION,
     CONF_CREATE_DIAGNOSTICS_SENSORS,
     CONF_CREATE_INVERTER_POWER,
     CONF_CREATE_PARAMETERS,
-    CONF_CREATE_SENSORS,
     CONF_FAST_POLL_COUNT,
     CONF_FAST_POLL_INTERVAL,
     CONF_INIT_WAIT_TIME,
@@ -65,22 +56,40 @@ STEP_ONE = vol.Schema(
     }
 )
 
-STEP_CLOUD = vol.Schema(
+CLOUD_API_VERSION_OPTIONS = [version.value for version in LennoxCloudApiVersion]
+CLOUD_API_VERSION_SELECTOR = selector.SelectSelector(
+    selector.SelectSelectorConfig(options=CLOUD_API_VERSION_OPTIONS, mode=selector.SelectSelectorMode.DROPDOWN)
+)
+
+STEP_CLOUD_API_VERSION = vol.Schema(
     {
-        vol.Required(CONF_EMAIL): cv.string,
-        vol.Required(CONF_PASSWORD): cv.string,
-        vol.Optional(CONF_APP_ID, default=LENNOX_DEFAULT_CLOUD_APP_ID): cv.string,
-        vol.Optional(CONF_CREATE_SENSORS, default=True): cv.boolean,
-        vol.Optional(CONF_ALLERGEN_DEFENDER_SWITCH, default=False): cv.boolean,
+        vol.Optional(CONF_CLOUD_API_VERSION, default=LennoxCloudApiVersion.V2.value): CLOUD_API_VERSION_SELECTOR,
     }
 )
+
+
+def default_cloud_app_id(cloud_api_version: str) -> str:
+    """Return the default app_id for a cloud API version."""
+    if cloud_api_version == LennoxCloudApiVersion.V1.value:
+        return LENNOX_DEFAULT_CLOUD_APP_ID
+    return s30api_async.generate_v2_app_id()
+
+
+def cloud_schema(cloud_api_version: str) -> vol.Schema:
+    """Return the cloud connection schema with the app_id default for the selected API version."""
+    return vol.Schema(
+        {
+            vol.Required(CONF_EMAIL): cv.string,
+            vol.Required(CONF_PASSWORD): cv.string,
+            vol.Optional(CONF_APP_ID, default=default_cloud_app_id(cloud_api_version)): cv.string,
+        }
+    )
+
 
 STEP_LOCAL = vol.Schema(
     {
         vol.Required(CONF_HOST): cv.string,
         vol.Optional(CONF_APP_ID, default=LENNOX_DEFAULT_LOCAL_APP_ID): cv.string,
-        vol.Optional(CONF_CREATE_SENSORS, default=True): cv.boolean,
-        vol.Optional(CONF_ALLERGEN_DEFENDER_SWITCH, default=False): cv.boolean,
         vol.Optional(CONF_CREATE_INVERTER_POWER, default=False): cv.boolean,
         vol.Optional(CONF_CREATE_DIAGNOSTICS_SENSORS, default=False): cv.boolean,
         vol.Optional(CONF_CREATE_PARAMETERS, default=False): cv.boolean,
@@ -95,7 +104,7 @@ def host_valid(hostport: str) -> bool:
     splits = hostport.split(":")
     host = splits[0]
     try:
-        if ipaddress.ip_address(host).version == (4 or 6):
+        if ipaddress.ip_address(host).version == 4:
             return True
     except ValueError:
         disallowed = re.compile(r"[^a-zA-Z\d\-]")
@@ -111,8 +120,12 @@ def lennox30_entries(hass: HomeAssistant) -> set:
 class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Lennox S30 configflow."""
 
-    VERSION = 5
-    CONNECTION_CLASS = config_entries.CONN_CLASS_LOCAL_POLL
+    VERSION = 6
+
+    def __init__(self) -> None:
+        """Initialize the config flow."""
+        super().__init__()
+        self.config_input: dict[str, Any] = {}
 
     def _host_in_configuration_exists(self, host: str) -> bool:
         """Return True if host exists in configuration."""
@@ -121,7 +134,7 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def get_advanced_schema(self, is_cloud: bool) -> vol.Schema:
         """Return the schema based on whether cloud or local."""
         if is_cloud:
-            scan_interval = 15
+            scan_interval = 5
             conf_wait_time = 60
             timeout = DEFAULT_CLOUD_TIMEOUT
         else:
@@ -144,7 +157,7 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
         )
 
-    async def async_step_user(self, user_input: None | dict[str, Any] = None) -> ConfigFlowResult:
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial step."""
         errors = {}
         self.config_input = {}
@@ -158,17 +171,27 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 update_dict = {CONF_CLOUD_CONNECTION: cloud_connection}
                 self.config_input.update(update_dict)
                 if cloud_connection:
-                    return await self.async_step_cloud()
+                    return await self.async_step_cloud_api()
                 return await self.async_step_local()
 
         return self.async_show_form(step_id="user", data_schema=STEP_ONE, errors=errors)
 
-    async def async_step_cloud(self, user_input: None | dict[str, Any] = None) -> ConfigFlowResult:
+    async def async_step_cloud_api(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Select the cloud API version, which determines the app_id default in the cloud step."""
+        _LOGGER.debug("async_step_cloud_api user_input [%s]", dict_redact_fields(user_input))
+        if user_input is not None:
+            self.config_input.update(user_input)
+            return await self.async_step_cloud()
+        return self.async_show_form(step_id="cloud_api", data_schema=STEP_CLOUD_API_VERSION)
+
+    async def async_step_cloud(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial step."""
         errors = {}
         _LOGGER.debug("async_step_cloud user_input [%s]", dict_redact_fields(user_input))
+        cloud_api_version = self.config_input[CONF_CLOUD_API_VERSION]
         if user_input is not None:
-            await self.async_set_unique_id(DOMAIN + "_" + user_input[CONF_EMAIL])
+            # Must match the unique id create_entry assigns, so duplicates are detected before connecting.
+            await self.async_set_unique_id(DOMAIN + "_" + redact_email(user_input[CONF_EMAIL]))
             self._abort_if_unique_id_configured()
             try:
                 await self.try_to_connect(user_input)
@@ -180,9 +203,9 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors["base"] = "unable_to_connect_login"
                 else:
                     errors["base"] = "unable_to_connect_cloud"
-        return self.async_show_form(step_id="cloud", data_schema=STEP_CLOUD, errors=errors)
+        return self.async_show_form(step_id="cloud", data_schema=cloud_schema(cloud_api_version), errors=errors)
 
-    async def async_step_local(self, user_input: None | dict[str, Any] = None) -> ConfigFlowResult:
+    async def async_step_local(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial step."""
         errors = {}
         _LOGGER.debug("async_step_local user_input [%s]", dict_redact_fields(user_input))
@@ -205,7 +228,7 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     errors[CONF_HOST] = "unable_to_connect_local"
         return self.async_show_form(step_id="local", data_schema=STEP_LOCAL, errors=errors)
 
-    async def async_step_advanced(self, user_input: None | dict[str, Any] = None) -> ConfigFlowResult:
+    async def async_step_advanced(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle advanced configuration."""
         errors = {}
         _LOGGER.debug("async_step_advanced user_input [%s]", dict_redact_fields(user_input))
@@ -221,10 +244,7 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def create_entry(self) -> ConfigFlowResult:
         """Create the config entry."""
-        if self.config_input[CONF_CLOUD_CONNECTION]:
-            title = redact_email(self.config_input[CONF_EMAIL])
-        else:
-            title = self.config_input[CONF_HOST]
+        title = redact_email(self.config_input[CONF_EMAIL]) if self.config_input[CONF_CLOUD_CONNECTION] else self.config_input[CONF_HOST]
         await self.async_set_unique_id(DOMAIN + "_" + title)
         self._abort_if_unique_id_configured()
         if self.config_input[CONF_LOG_MESSAGES_TO_FILE] is False:
@@ -240,25 +260,25 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ip_address = None
             protocol = "https"
             timeout = DEFAULT_CLOUD_TIMEOUT
+            cloud_api_version = self.config_input[CONF_CLOUD_API_VERSION]
         else:
             email = None
             password = None
             ip_address = user_input[CONF_HOST]
             protocol = user_input[CONF_PROTOCOL]
             timeout = DEFAULT_LOCAL_TIMEOUT
+            cloud_api_version = None
 
-        self.manager = Manager(
+        manager = Manager(
             hass=self.hass,
             config=None,
             email=email,
             password=password,
             poll_interval=1,
             fast_poll_interval=1.0,
-            allergen_defender_switch=False,
             app_id=user_input[CONF_APP_ID],
             conf_init_wait_time=30,
             ip_address=ip_address,
-            create_sensors=False,
             create_inverter_power=False,
             protocol=protocol,
             pii_message_logs=False,
@@ -266,16 +286,10 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             message_logging_file=None,
             timeout=timeout,
             fast_poll_count=10,
+            cloud_api_version=cloud_api_version,
         )
-        await self.manager.connect()
-        await self.manager.async_shutdown(None)
-
-    async def async_step_import(self, user_input: dict[str, Any]) -> ConfigFlowResult:
-        """Handle the import step."""
-        self.config_input = {}
-        _LOGGER.debug("async_step_import user_input [%s]", dict_redact_fields(user_input))
-        self.config_input.update(user_input)
-        return await self.create_entry()
+        await manager.connect()
+        await manager.async_shutdown(None)
 
     @staticmethod
     @callback
@@ -287,13 +301,26 @@ class Lennoxs30ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class OptionsFlowHandler(config_entries.OptionsFlow):
     """Class to handle options flow."""
 
-    async def async_step_init(self, user_input: None | dict[str, Any] = None) -> ConfigFlowResult:
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage the options."""
         _LOGGER.debug(
             "OptionsFlowHandler:async_step_init user_input [%s] data [%s]",
             dict_redact_fields(user_input),
             dict_redact_fields(self.config_entry.data),
         )
+        if user_input is not None and self.config_entry.data[CONF_CLOUD_CONNECTION]:
+            # An app_id not in the new API version's format will not work after switching; replace it with the default.
+            new_api_version = user_input[CONF_CLOUD_API_VERSION]
+            app_id_format = s30api_async.identify_app_id(user_input[CONF_APP_ID])
+            if new_api_version != self.config_entry.data[CONF_CLOUD_API_VERSION] and app_id_format != LennoxCloudApiVersion(
+                new_api_version
+            ):
+                return self._async_show_cloud_form(
+                    new_api_version,
+                    default_cloud_app_id(new_api_version),
+                    {CONF_APP_ID: "invalid_app_id"},
+                )
+
         if user_input is not None:
             if CONF_HOST in self.config_entry.data:
                 user_input[CONF_HOST] = self.config_entry.data[CONF_HOST]
@@ -314,14 +341,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 data_schema=vol.Schema(
                     {
                         vol.Optional(CONF_APP_ID, default=self.config_entry.data[CONF_APP_ID]): cv.string,
-                        vol.Optional(
-                            CONF_CREATE_SENSORS,
-                            default=self.config_entry.data[CONF_CREATE_SENSORS],
-                        ): cv.boolean,
-                        vol.Optional(
-                            CONF_ALLERGEN_DEFENDER_SWITCH,
-                            default=self.config_entry.data[CONF_ALLERGEN_DEFENDER_SWITCH],
-                        ): cv.boolean,
                         vol.Optional(
                             CONF_CREATE_INVERTER_POWER,
                             default=self.config_entry.data[CONF_CREATE_INVERTER_POWER],
@@ -374,6 +393,14 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 ),
             )
         # Cloud Connection
+        return self._async_show_cloud_form(
+            self.config_entry.data[CONF_CLOUD_API_VERSION],
+            self.config_entry.data[CONF_APP_ID],
+            {},
+        )
+
+    def _async_show_cloud_form(self, cloud_api_version: str, app_id: str, errors: dict[str, str]) -> ConfigFlowResult:
+        """Show the cloud connection options with the given API version and app_id as defaults."""
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -382,15 +409,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_PASSWORD,
                         default=self.config_entry.data[CONF_PASSWORD],
                     ): cv.string,
-                    vol.Optional(CONF_APP_ID, default=self.config_entry.data[CONF_APP_ID]): cv.string,
                     vol.Optional(
-                        CONF_CREATE_SENSORS,
-                        default=self.config_entry.data[CONF_CREATE_SENSORS],
-                    ): cv.boolean,
-                    vol.Optional(
-                        CONF_ALLERGEN_DEFENDER_SWITCH,
-                        default=self.config_entry.data[CONF_ALLERGEN_DEFENDER_SWITCH],
-                    ): cv.boolean,
+                        CONF_CLOUD_API_VERSION,
+                        default=cloud_api_version,
+                    ): CLOUD_API_VERSION_SELECTOR,
+                    vol.Optional(CONF_APP_ID, default=app_id): cv.string,
                     vol.Optional(
                         CONF_SCAN_INTERVAL,
                         default=self.config_entry.data[CONF_SCAN_INTERVAL],
@@ -428,4 +451,5 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     ): cv.string,
                 }
             ),
+            errors=errors,
         )

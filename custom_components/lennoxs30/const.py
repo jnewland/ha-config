@@ -4,10 +4,8 @@ from typing import Final
 
 CONF_FAST_POLL_INTERVAL = "fast_scan_interval"
 CONF_FAST_POLL_COUNT = "fast_scan_count"
-CONF_ALLERGEN_DEFENDER_SWITCH = "allergen_defender_switch"
 CONF_APP_ID = "app_id"
 CONF_INIT_WAIT_TIME = "init_wait_time"
-CONF_CREATE_SENSORS = "create_sensors"
 CONF_CREATE_INVERTER_POWER = "create_inverter_power"
 CONF_CREATE_DIAGNOSTICS_SENSORS = "create_diagnostic_sensors"
 CONF_PII_IN_MESSAGE_LOGS = "pii_in_message_logs"
@@ -17,6 +15,7 @@ CONF_MESSAGE_DEBUG_FILE = "message_debug_file"
 CONF_CLOUD_CONNECTION = "cloud_connection"
 CONF_LOCAL_CONNECTION = "local_connection"
 CONF_CREATE_PARAMETERS = "create_parameters"
+CONF_CLOUD_API_VERSION = "cloud_api_version"
 
 DEFAULT_CLOUD_TIMEOUT = 60
 DEFAULT_LOCAL_TIMEOUT = 30
@@ -32,6 +31,9 @@ LENNOX_MFG = "Lennox"
 # Dispatcher signal sent when BLE devices are discovered, formatted with the config entry id
 SIGNAL_BLE_DEVICES_UPDATED: Final = "lennoxs30_ble_devices_updated_{}"
 
+# Dispatcher signal sent when maintenance reminders are discovered, formatted with the config entry id
+SIGNAL_REMINDERS_UPDATED: Final = "lennoxs30_reminders_updated_{}"
+
 UNIQUE_ID_SUFFIX_DIAG_SENSOR: Final = "DS"
 UNIQUE_ID_SUFFIX_EQ_PARAM_NUMBER: Final = "EPN"
 UNIQUE_ID_SUFFIX_EQ_PARAM_SELECT: Final = "EPS"
@@ -41,6 +43,7 @@ UNIQUE_ID_SUFFIX_TIMED_VENTILATION_NUMBER: Final = "_TIMED_VENT"
 UNIQUE_ID_SUFFIX_CLOUD_CONNECTED_SENSOR: Final = "_CLOUD_STAT"
 UNIQUE_ID_SUFFIX_PARAMETER_SAFETY_SWITCH: Final = "_SW_PAR_SAFE"
 UNIQUE_ID_SUFFIX_PARAMETER_UPDATE_BUTTON: Final = "_BUT_PU"
+UNIQUE_ID_SUFFIX_PARAMETER_RESET_BUTTON: Final = "_BUT_PR"
 UNIQUE_ID_SUFFIX_ALERT_SENSOR: Final = "_ALERT"
 UNIQUE_ID_SUFFIX_ACTIVE_ALERTS_SENSOR: Final = "_ACTIVE_ALERTS"
 UNIQUE_ID_SUFFIX_HP_LOW_AMBIENT_LOCKOUT: Final = "_HP_LOW_AMB_LO"
@@ -55,11 +58,16 @@ UNIQUE_ID_SUFFIX_EMERGENCY_HEAT: Final = "_EHEAT"
 UNIQUE_ID_SUFFIX_ZONEMODE_SELECT: Final = "_ZONE_MODE_SELECT"
 UNIQUE_ID_SUFFIX_HUM_SETPOINT: Final = "_HUM_SETPOINT"
 UNIQUE_ID_SUFFIX_DEHUM_SETPOINT: Final = "_DEHUM_SETPOINT"
+UNIQUE_ID_SUFFIX_ZONE_FAN_RUNNING: Final = "_ZONE_FAN_RUNNING"
+UNIQUE_ID_SUFFIX_ZONE_AUXILIARY_HEAT: Final = "_ZONE_AUX_HEAT"
+UNIQUE_ID_SUFFIX_ZONE_DEFROST: Final = "_ZONE_DEFROST"
+UNIQUE_ID_SUFFIX_ZONE_HUMIDITY_OPERATION: Final = "_ZONE_HUM_OP"
+UNIQUE_ID_SUFFIX_ZONE_DEMAND: Final = "_ZONE_DEMAND"
 
 VENTILATION_EQUIPMENT_ID = -900
 
-LOG_INFO_NUMBER_ASYNC_SET_VALUE = "%s::async_set_native_value name [%s] value [%.1f]"
-LOG_INFO_SELECT_ASYNC_SELECT_OPTION = "%s::async_select_option name [%s] option [%s]"
-LOG_INFO_SWITCH_ASYNC_TURN_ON = "%s::async_turn_on name [%s]"
-LOG_INFO_SWITCH_ASYNC_TURN_OFF = "%s::async_turn_off name [%s]"
-LOG_INFO_BUTTON_PRESS = "%s::async_press name [%s]"
+LOG_INFO_NUMBER_ASYNC_SET_VALUE = "%s::async_set_native_value entity [%s] value [%.1f]"
+LOG_INFO_SELECT_ASYNC_SELECT_OPTION = "%s::async_select_option entity [%s] option [%s]"
+LOG_INFO_SWITCH_ASYNC_TURN_ON = "%s::async_turn_on entity [%s]"
+LOG_INFO_SWITCH_ASYNC_TURN_OFF = "%s::async_turn_off entity [%s]"
+LOG_INFO_BUTTON_PRESS = "%s::async_press entity [%s]"

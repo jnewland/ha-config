@@ -9,24 +9,26 @@
 			      "cloud_connection": "Lennox Cloud Connection:"
         }
       },
+	  "cloud_api": {
+        "title": "Select the Lennox cloud API version",
+        "data": {
+          "cloud_api_version": "Lennox cloud API version"
+        }
+      },
 	  "cloud": {
         "title": "Define your Lennox S30/E30 connection",
         "data": {
           "email": "Lennox account email",
           "password": "Lennox Account password",
-          "allergen_defender_switch": "Create allergenDefender switch",
-          "app_id": "Unique application id to use. See documentation",
-          "create_sensors": "Temperature and Humidity Sensors"
+          "app_id": "Unique application id to use. See documentation"
         }
       },
 	  "local": {
         "title": "Define your Lennox S30/E30 connection",
         "data": {
           "host": "The Lennox S30/E30 - Local IP or Hostname",
-          "allergen_defender_switch": "Create allergenDefender switch",
           "app_id": "Unique application id to use. See documentation",
           "init_wait_time": "Configuration Wait time in seconds",
-          "create_sensors": "Temperature and Humidity Sensors",
           "create_inverter_power": "Inverter Power Sensor",
           "create_diagnostic_sensors": "Diagnostic Sensors",
           "create_parameters": "Equipment Parameters",
@@ -65,9 +67,8 @@
         "init": {
             "data": {
               "password": "Your Lennox Account password",
-              "allergen_defender_switch": "Create allergenDefender switch",
+              "cloud_api_version": "Lennox cloud API version",
               "app_id": "Unique application id to use. See documentation",
-              "create_sensors": "Temperature and humidity Sensors",
               "create_inverter_power": "Inverter power sensor",
               "create_diagnostic_sensors": "Diagnostic Sensors",
               "create_parameters": "Equipment Parameters",
@@ -85,6 +86,9 @@
             "description": "Set the options for the connection",
             "title": "Options"
         }
+    },
+    "error": {
+      "invalid_app_id": "The app id is not valid for the selected cloud API version and will not work. The default app id for that version has been entered."
     }
   }
 }

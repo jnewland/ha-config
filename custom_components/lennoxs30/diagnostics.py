@@ -1,6 +1,5 @@
 """Diagnostics support for LennoxS30."""
 
-# pylint: disable=line-too-long
 from __future__ import annotations
 
 from typing import Any
@@ -62,5 +61,5 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
             }
         data["system"][system.sysId] = system_data
 
-    data["comm_metrics"] = manager.getMetricsList()
+    data["comm_metrics"] = manager.get_metrics_list()
     return data

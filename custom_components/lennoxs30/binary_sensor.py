@@ -1,27 +1,20 @@
 """Support for binary sensors."""
 
-# pylint: disable=global-statement
-# pylint: disable=broad-except
-# pylint: disable=unused-argument
-# pylint: disable=line-too-long
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, ClassVar
 
-from homeassistant.components.binary_sensor import (
-    BinarySensorDeviceClass,
-    BinarySensorEntity,
-)
+from lennoxs30api import LENNOX_OUTDOOR_UNIT_HP, lennox_system, lennox_zone
+from lennoxs30api.lennox_ble import LennoxBle
+
+from custom_components.lennoxs30.binary_sensor_ble import BleBinarySensor
+from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from lennoxs30api import LENNOX_OUTDOOR_UNIT_HP, lennox_system
-from lennoxs30api.lennox_ble import LennoxBle
-
-from custom_components.lennoxs30.binary_sensor_ble import BleBinarySensor
 
 from . import Manager
 from .base_entity import S30BaseEntityMixin
@@ -37,6 +30,9 @@ from .const import (
     UNIQUE_ID_SUFFIX_HP_LOW_AMBIENT_LOCKOUT,
     UNIQUE_ID_SUFFIX_INTENET_STATUS_SENSOR,
     UNIQUE_ID_SUFFIX_RELAY_STATUS_SENSOR,
+    UNIQUE_ID_SUFFIX_ZONE_AUXILIARY_HEAT,
+    UNIQUE_ID_SUFFIX_ZONE_DEFROST,
+    UNIQUE_ID_SUFFIX_ZONE_FAN_RUNNING,
 )
 from .helpers import helper_ble_device_ready
 
@@ -45,7 +41,7 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN = "lennoxs30"
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     """Set up the binary entities."""
     sensor_list = []
     created_ble_devices: set[tuple[str, int]] = set()
@@ -55,6 +51,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         _LOGGER.debug("Create S30HomeStateBinarySensor binary_sensor system [%s]", system.sysId)
         sensor = S30HomeStateBinarySensor(hass, manager, system)
         sensor_list.append(sensor)
+
+        for zone in system.zone_list:
+            if not zone.is_zone_active():
+                continue
+            sensor_list.append(S30ZoneFanRunningBinarySensor(hass, manager, system, zone))
+            sensor_list.append(S30ZoneAuxiliaryHeatBinarySensor(hass, manager, system, zone))
+            sensor_list.append(S30ZoneDefrostBinarySensor(hass, manager, system, zone))
 
         if manager.api.isLANConnection:
             sensor = S30InternetStatus(hass, manager, system)
@@ -73,7 +76,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
     @callback
     def async_add_ble_binary_sensors(system: lennox_system) -> None:
-        """Add binary sensors for BLE devices discovered after setup"""
+        """Add binary sensors for BLE devices discovered after setup."""
         new_sensors = _create_new_ble_binary_sensors(hass, manager, system, created_ble_devices)
         if len(new_sensors) != 0:
             _LOGGER.debug("binary_sensor:async_add_ble_binary_sensors system [%s] adding [%d] sensors", system.sysId, len(new_sensors))
@@ -84,15 +87,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     if len(sensor_list) != 0:
         async_add_entities(sensor_list, update_before_add=True)
         _LOGGER.debug("binary_sensor:async_setup_platform exit - created [%d] entitites", len(sensor_list))
-    else:
-        _LOGGER.warning("binary_sensor:async_setup_platform exit - no S30HomeStateBinarySensor found - this should not happen")
-    return True
 
 
 def _create_new_ble_binary_sensors(
     hass: HomeAssistant, manager: Manager, system: lennox_system, created_ble_devices: set[tuple[str, int]]
 ) -> list:
-    """Create binary sensors for ready BLE devices that do not have binary sensors yet"""
+    """Create binary sensors for ready BLE devices that do not have binary sensors yet."""
     sensor_list = []
     for ble_device in system.ble_devices.values():
         key = (system.sysId, ble_device.ble_id)
@@ -104,7 +104,7 @@ def _create_new_ble_binary_sensors(
 
 
 def _create_ble_binary_sensors(hass: HomeAssistant, manager: Manager, system: lennox_system, ble_device: LennoxBle) -> list:
-    """Create the binary sensors for a BLE device"""
+    """Create the binary sensors for a BLE device."""
     sensor_list = [BleCommStatusBinarySensor(hass, manager, system, ble_device)]
     ble_sensors: dict = None
     if ble_device.controlModelNumber == "22V25":
@@ -149,15 +149,16 @@ def _create_ble_binary_sensors(hass: HomeAssistant, manager: Manager, system: le
 class S30HomeStateBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
     """Home State Binary Sensor."""
 
+    _attr_name = "Home state"
+
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
         """Create object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_home_state"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30HomeStateBinarySensor myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30HomeStateBinarySensor entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -173,7 +174,7 @@ class S30HomeStateBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
 
     def update_callback(self) -> None:
         """Process updates."""
-        _LOGGER.debug("update_callback S30HomeStateBinarySensor myname [%s]", self._myname)
+        _LOGGER.debug("update_callback S30HomeStateBinarySensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -196,11 +197,6 @@ class S30HomeStateBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
         return attrs
 
     @property
-    def name(self) -> str:
-        """Return entity name."""
-        return self._myname
-
-    @property
     def is_on(self) -> bool:
         """Return entity state."""
         return self._system.get_away_mode() is False
@@ -218,18 +214,105 @@ class S30HomeStateBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
         return BinarySensorDeviceClass.PRESENCE
 
 
+class S30ZoneRuntimeBinarySensor(S30BaseEntityMixin, BinarySensorEntity):
+    """Base class for zone runtime binary sensors."""
+
+    _attr_entity_registry_enabled_default = False
+    _zone_update_fields: ClassVar[tuple[str, ...]] = ()
+    _unique_id_suffix: str = ""
+
+    def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system, zone: lennox_zone) -> None:
+        """Initialize the instance."""
+        super().__init__(manager, system)
+        self._hass = hass
+        self._zone = zone
+
+    async def async_added_to_hass(self) -> None:
+        """Run when entity about to be added to hass."""
+        self._zone.registerOnUpdateCallback(self.update_callback, self._zone_update_fields)
+        await super().async_added_to_hass()
+
+    def update_callback(self) -> None:
+        """Process updates."""
+        self.schedule_update_ha_state()
+
+    @property
+    def unique_id(self) -> str:
+        """Return entity unique_id."""
+        return (self._zone.unique_id + self._unique_id_suffix).replace("-", "")
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device info."""
+        return {"identifiers": {(DOMAIN, self._zone.unique_id)}}
+
+
+class S30ZoneFanRunningBinarySensor(S30ZoneRuntimeBinarySensor):
+    """Zone fan running runtime sensor."""
+
+    _attr_device_class = BinarySensorDeviceClass.RUNNING
+    _attr_name = "Fan running"
+    _zone_update_fields = ("fan",)
+    _unique_id_suffix = UNIQUE_ID_SUFFIX_ZONE_FAN_RUNNING
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return entity state."""
+        value = self._zone.fan
+        if value == "on" or value is True:
+            return True
+        if value == "off" or value is False:
+            return False
+        return None
+
+
+class S30ZoneAuxiliaryHeatBinarySensor(S30ZoneRuntimeBinarySensor):
+    """Zone auxiliary heat runtime sensor."""
+
+    _attr_device_class = BinarySensorDeviceClass.HEAT
+    _attr_name = "Auxiliary heat"
+    _zone_update_fields = ("aux",)
+    _unique_id_suffix = UNIQUE_ID_SUFFIX_ZONE_AUXILIARY_HEAT
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return entity state."""
+        value = self._zone.aux
+        return value if isinstance(value, bool) else None
+
+
+class S30ZoneDefrostBinarySensor(S30ZoneRuntimeBinarySensor):
+    """Zone defrost runtime sensor."""
+
+    _attr_name = "Defrost"
+    _zone_update_fields = ("defrost",)
+    _unique_id_suffix = UNIQUE_ID_SUFFIX_ZONE_DEFROST
+
+    @property
+    def icon(self) -> str:
+        """Return the state-specific icon."""
+        return "mdi:snowflake-melt" if self.is_on else "mdi:radiobox-blank"
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return entity state."""
+        value = self._zone.defrost
+        return value if isinstance(value, bool) else None
+
+
 class S30InternetStatus(S30BaseEntityMixin, BinarySensorEntity):
     """Entity for S30 connected to internet."""
+
+    _attr_name = "Internet status"
 
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
         """Create object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_internet_status"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30InternetStatus myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30InternetStatus entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -241,7 +324,7 @@ class S30InternetStatus(S30BaseEntityMixin, BinarySensorEntity):
     def update_callback(self) -> None:
         """Process data change."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("update_callback S30InternetStatus myname [%s]", self._myname)
+            _LOGGER.debug("update_callback S30InternetStatus entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -261,11 +344,6 @@ class S30InternetStatus(S30BaseEntityMixin, BinarySensorEntity):
         if self._system.internetStatus is None:
             return False
         return super().available
-
-    @property
-    def name(self) -> str:
-        """Return entity name."""
-        return self._myname
 
     @property
     def is_on(self) -> bool:
@@ -293,15 +371,16 @@ class S30InternetStatus(S30BaseEntityMixin, BinarySensorEntity):
 class S30RelayServerStatus(S30BaseEntityMixin, BinarySensorEntity):
     """Relay Server Status."""
 
+    _attr_name = "Relay server"
+
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
         """Create object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_relay_server"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30RelayServerStatus myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30RelayServerStatus entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -312,7 +391,7 @@ class S30RelayServerStatus(S30BaseEntityMixin, BinarySensorEntity):
 
     def update_callback(self) -> None:
         """Process data change."""
-        _LOGGER.debug("update_callback S30RelayServerStatus myname [%s]", self._myname)
+        _LOGGER.debug("update_callback S30RelayServerStatus entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -325,11 +404,6 @@ class S30RelayServerStatus(S30BaseEntityMixin, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra state attributes."""
         return {}
-
-    @property
-    def name(self) -> str:
-        """Return entity name."""
-        return self._myname
 
     @property
     def available(self) -> bool:
@@ -364,15 +438,16 @@ class S30RelayServerStatus(S30BaseEntityMixin, BinarySensorEntity):
 class S30CloudConnectedStatus(S30BaseEntityMixin, BinarySensorEntity):
     """Cloud connection status."""
 
+    _attr_name = "Cloud connected"
+
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
         """Create object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_cloud_connected"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30CloudConnectedStatus myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30CloudConnectedStatus entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -389,7 +464,7 @@ class S30CloudConnectedStatus(S30BaseEntityMixin, BinarySensorEntity):
     def update_callback(self) -> None:
         """Process data change."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("update_callback S30CloudConnectedStatus myname [%s]", self._myname)
+            _LOGGER.debug("update_callback S30CloudConnectedStatus entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -404,25 +479,19 @@ class S30CloudConnectedStatus(S30BaseEntityMixin, BinarySensorEntity):
         return {}
 
     @property
-    def name(self) -> str:
-        """Return name."""
-        return self._myname
-
-    @property
     def available(self) -> bool:
         """Return entity availability."""
-        if self._system.cloud_status is None:
+        cloud_status = self._system.cloud_status
+        if cloud_status not in ("online", "offline"):
+            if cloud_status is not None:
+                _LOGGER.warning("S30CloudConnectedStatus unexpected cloud status [%s]", cloud_status)
             return False
         return super().available
 
     @property
     def is_on(self) -> bool:
         """Return entity state."""
-        if self._system.cloud_status == "online":
-            return True
-        if self._system.cloud_status == "offline":
-            return False
-        return None
+        return self._system.cloud_status == "online"
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -445,15 +514,16 @@ class S30CloudConnectedStatus(S30BaseEntityMixin, BinarySensorEntity):
 class S30HeatpumpLowAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
     """Heatpump is locked out."""
 
+    _attr_name = "Heat pump low ambient lockout"
+
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
         """Create object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_hp_lo_ambient_lockout"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30HeatpumpLowAmbientLockout myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30HeatpumpLowAmbientLockout entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -464,7 +534,7 @@ class S30HeatpumpLowAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
 
     def update_callback(self) -> None:
         """Process data changes."""
-        _LOGGER.debug("update_callback S30HeatpumpLowAmbientLockout myname [%s]", self._myname)
+        _LOGGER.debug("update_callback S30HeatpumpLowAmbientLockout entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -472,11 +542,6 @@ class S30HeatpumpLowAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
         """Return unique_id."""
         # HA fails with dashes in IDs
         return (self._system.unique_id + UNIQUE_ID_SUFFIX_HP_LOW_AMBIENT_LOCKOUT).replace("-", "")
-
-    @property
-    def name(self) -> str:
-        """Return name."""
-        return self._myname
 
     @property
     def is_on(self) -> bool:
@@ -494,15 +559,16 @@ class S30HeatpumpLowAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
 class S30AuxheatHighAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
     """Auxheat lockout."""
 
+    _attr_name = "Auxiliary heat high ambient lockout"
+
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
         """Create object."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_auxheat_hi_ambient_lockout"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30AuxheatHighAmbientLockout myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30AuxheatHighAmbientLockout entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -514,7 +580,7 @@ class S30AuxheatHighAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
     def update_callback(self) -> None:
         """Process data change."""
         if _LOGGER.isEnabledFor(logging.DEBUG):
-            _LOGGER.debug("update_callback S30AuxheatHighAmbientLockout myname [%s]", self._myname)
+            _LOGGER.debug("update_callback S30AuxheatHighAmbientLockout entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
@@ -522,11 +588,6 @@ class S30AuxheatHighAmbientLockout(S30BaseEntityMixin, BinarySensorEntity):
         """Return entity unique_id."""
         # HA fails with dashes in IDs
         return (self._system.unique_id + UNIQUE_ID_SUFFIX_AUX_HI_AMBIENT_LOCKOUT).replace("-", "")
-
-    @property
-    def name(self) -> str:
-        """Return entity name."""
-        return self._myname
 
     @property
     def is_on(self) -> bool:
