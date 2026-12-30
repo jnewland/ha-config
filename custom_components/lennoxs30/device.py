@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+from lennoxs30api.s30api_async import LennoxBle, lennox_equipment, lennox_system, lennox_zone
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from lennoxs30api.s30api_async import LennoxBle, lennox_equipment, lennox_system, lennox_zone
 
+from .ble_device_21p02 import lennox_21p02_device_suffix
+from .ble_device_22v25 import lennox_22v25_device_suffix
+from .ble_device_22v26 import lennox_22v26_device_suffix
 from .const import LENNOX_DOMAIN, LENNOX_MFG
-from .helpers import helper_create_zone_entity_name
+from .helpers import helper_create_device_name, helper_create_zone_entity_name
+
+BLE_DEVICE_SUFFIX_UNKNOWN = "BLE"
+BLE_DEVICE_SUFFIXES: dict[str, str | None] = {
+    "21P02": lennox_21p02_device_suffix,
+    "22V25": lennox_22v25_device_suffix,
+    "22V26": lennox_22v26_device_suffix,
+}
 
 
 class Device:
@@ -26,7 +37,7 @@ class Device:
         return None
 
     @property
-    def unique_name(self) -> str:
+    def unique_name(self) -> str:  # pragma: no cover
         """Generate Unique Name."""
         raise NotImplementedError
 
@@ -53,11 +64,10 @@ class S30ControllerDevice(Device):
 
         device_entry = device_registry.async_get_or_create(
             config_entry_id=self._config_entry.entry_id,
-            #            connections={(dr.CONNECTION_NETWORK_MAC, config.mac)},
             identifiers={(LENNOX_DOMAIN, self.unique_name)},
             manufacturer=LENNOX_MFG,
             suggested_area="basement",
-            name=self._system.name,
+            name=helper_create_device_name(self._system.name) or None,
             model=self._system.productType,
             sw_version=self._system.softwareVersion,
         )
@@ -97,11 +107,11 @@ class S30OutdoorUnit(Device):
         """Register device with HASS."""
         device_registry = dr.async_get(self._hass)
         if self.equipment is not None and self.equipment.equipment_type_name is not None:
-            name = f"{self._system.name} {self.equipment.equipment_type_name}"
+            name = helper_create_device_name(self._system.name, self.equipment.equipment_type_name)
         elif self._system.outdoorUnitType is not None:
-            name = f"{self._system.name} {self._system.outdoorUnitType}"
+            name = helper_create_device_name(self._system.name, self._system.outdoorUnitType)
         else:
-            name = f"{self._system.name} outdoor unit"
+            name = helper_create_device_name(self._system.name, "outdoor unit")
 
         device_registry.async_get_or_create(
             config_entry_id=self._config_entry.entry_id,
@@ -148,11 +158,11 @@ class S30IndoorUnit(Device):
         """Register device with HASS."""
         device_registry = dr.async_get(self._hass)
         if self.equipment is not None and self.equipment.equipment_type_name is not None:
-            name = f"{self._system.name} {self.equipment.equipment_type_name}"
+            name = helper_create_device_name(self._system.name, self.equipment.equipment_type_name)
         elif self._system.indoorUnitType is not None:
-            name = f"{self._system.name} {self._system.indoorUnitType}"
+            name = helper_create_device_name(self._system.name, self._system.indoorUnitType)
         else:
-            name = f"{self._system.name} indoor unit"
+            name = helper_create_device_name(self._system.name, "indoor unit")
 
         device_registry.async_get_or_create(
             config_entry_id=self._config_entry.entry_id,
@@ -188,23 +198,18 @@ class S30AuxiliaryUnit(Device):
     def unique_name(self) -> str:
         """Return unique name."""
         # Not sure if every device has a serial number.
-        if self.equipment.unit_serial_number is None:
-            suffix = self.equipment.equipment_id
-        else:
-            suffix = self.equipment.unit_serial_number
+        suffix = self.equipment.equipment_id if self.equipment.unit_serial_number is None else self.equipment.unit_serial_number
         return f"{self._system.unique_id}_{suffix}"
 
     @property
     def device_model(self) -> str | None:
         """Return device model."""
-        if self.equipment is not None:
-            return self.equipment.unit_model_number
-        return None
+        return self.equipment.unit_model_number
 
     def register_device(self) -> None:
         """Register the device with HASS."""
         device_registry = dr.async_get(self._hass)
-        name = f"{self._system.name} {self.equipment.equipment_type_name}"
+        name = helper_create_device_name(self._system.name, self.equipment.equipment_type_name)
 
         device_registry.async_get_or_create(
             config_entry_id=self._config_entry.entry_id,
@@ -228,6 +233,7 @@ class S30VentilationUnit(Device):
         system: lennox_system,
         s30_device: S30ControllerDevice,
     ) -> None:
+        """Initialize the object."""
         super().__init__(None)
         self._hass = hass
         self._system = system
@@ -250,7 +256,7 @@ class S30VentilationUnit(Device):
     def register_device(self) -> None:
         """Register the device with HASS."""
         device_registry = dr.async_get(self._hass)
-        name = f"{self._system.name} Ventilator"
+        name = helper_create_device_name(self._system.name, "Ventilator")
 
         device_registry.async_get_or_create(
             config_entry_id=self._config_entry.entry_id,
@@ -307,6 +313,12 @@ def helper_create_ble_device_id(system: lennox_system, ble_device: LennoxBle) ->
     return f"{system.unique_id}_ble_{ble_device.ble_id}"
 
 
+def helper_create_ble_device_name(system: lennox_system, ble_device: LennoxBle) -> str:
+    """Construct the device name for a Lennox BLE device, e.g. 'System Basement Sensor'."""
+    suffix = BLE_DEVICE_SUFFIXES.get(ble_device.controlModelNumber, BLE_DEVICE_SUFFIX_UNKNOWN)
+    return helper_create_device_name(system.name, ble_device.deviceName, suffix)
+
+
 class S40BleDevice(Device):
     """Represents a BLE device."""
 
@@ -339,7 +351,7 @@ class S40BleDevice(Device):
             config_entry_id=self._config_entry.entry_id,
             identifiers={(LENNOX_DOMAIN, self.unique_name)},
             manufacturer=LENNOX_MFG,
-            name=self._system.name + " " + self._ble_device.deviceName,
+            name=helper_create_ble_device_name(self._system, self._ble_device),
             model=self._ble_device.controlModelNumber,
             via_device_id=self._s30_controller_device.device_id,
             sw_version=self._ble_device.controlSoftwareVersion,

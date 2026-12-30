@@ -1,18 +1,14 @@
-"""Support for Lennoxs30 outdoor temperature sensor"""
+"""Support for Lennoxs30 WiFi RSSI sensor."""
 
-# pylint: disable=global-statement
-# pylint: disable=broad-except
-# pylint: disable=unused-argument
-# pylint: disable=line-too-long
-# pylint: disable=invalid-name
 import logging
 from typing import Any
+
+from lennoxs30api import lennox_system
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import SIGNAL_STRENGTH_DECIBELS_MILLIWATT
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo, EntityCategory
-from lennoxs30api import lennox_system
 
 from . import Manager
 from .base_entity import S30BaseEntityMixin
@@ -22,16 +18,17 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class WifiRSSISensor(S30BaseEntityMixin, SensorEntity):
-    """Class for Lennox S40 WTEnvSensor Sensors."""
+    """WiFi RSSI diagnostic sensor."""
 
-    def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system):
+    def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system) -> None:
+        """Initialize the WiFi RSSI sensor."""
         super().__init__(manager, system)
         self._hass = hass
-        self._myname = self._system.name + "_wifi_rssi"
+        self._attr_name = "WiFi RSSI"
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass WifiRSSISensor myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass WifiRSSISensor entity [%s]", self.log_name)
         self._system.registerOnUpdateCallback(
             self.update_callback,
             [
@@ -48,17 +45,18 @@ class WifiRSSISensor(S30BaseEntityMixin, SensorEntity):
         )
         await super().async_added_to_hass()
 
-    def update_callback(self):
-        """Callback to execute on data change"""
-        _LOGGER.debug("update_callback WifiRSSISensor myname [%s]", self._myname)
+    def update_callback(self) -> None:
+        """Handle a data change from the system."""
+        _LOGGER.debug("update_callback WifiRSSISensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
     def unique_id(self) -> str:
+        """Return the unique ID."""
         return (self._system.unique_id + UNIQUE_ID_SUFFIX_WIFI_RSSI).replace("-", "")
 
     @property
-    def extra_state_attributes(self):
+    def extra_state_attributes(self) -> dict[str, Any]:
         """Return the state attributes."""
         attrs: dict[str, Any] = {}
         attrs["macAddr"] = self._system.wifi_macAddr
@@ -72,31 +70,33 @@ class WifiRSSISensor(S30BaseEntityMixin, SensorEntity):
         return attrs
 
     @property
-    def name(self):
-        return self._myname
-
-    @property
-    def native_value(self):
+    def native_value(self) -> int | None:
+        """Return the WiFi RSSI value."""
         return self._system.wifi_rssi
 
     @property
-    def native_unit_of_measurement(self):
+    def native_unit_of_measurement(self) -> str:
+        """Return the native unit of measurement."""
         return SIGNAL_STRENGTH_DECIBELS_MILLIWATT
 
     @property
-    def device_class(self):
+    def device_class(self) -> SensorDeviceClass:
+        """Return the device class."""
         return SensorDeviceClass.SIGNAL_STRENGTH
 
     @property
-    def state_class(self):
+    def state_class(self) -> SensorStateClass:
+        """Return the state class."""
         return SensorStateClass.MEASUREMENT
 
     @property
     def device_info(self) -> DeviceInfo:
+        """Return device info."""
         return {
             "identifiers": {(LENNOX_DOMAIN, self._system.unique_id)},
         }
 
     @property
-    def entity_category(self):
+    def entity_category(self) -> EntityCategory:
+        """Return the entity category."""
         return EntityCategory.DIAGNOSTIC

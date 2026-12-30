@@ -1,18 +1,17 @@
-"""Support for Lennoxs30 maintenance reminder sensors"""
+"""Support for Lennoxs30 maintenance reminder sensors."""
 
-# pylint: disable=line-too-long
-# pylint: disable=invalid-name
-import logging
 from datetime import datetime
+import logging
 from typing import Any
+
+from lennoxs30api import lennox_system
+from lennoxs30api.lennox_reminder import LennoxReminder
 
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.util import dt as dt_util
-from lennoxs30api import lennox_system
-from lennoxs30api.lennox_reminder import LennoxReminder
 
 from . import Manager
 from .base_entity import S30BaseEntityMixin
@@ -22,6 +21,18 @@ _LOGGER = logging.getLogger(__name__)
 
 EXPIRY_TYPE_CALENDAR = "systemCalendarTime"
 EXPIRY_TYPE_RUNTIME = "systemRunTime"
+
+# Friendly names for the reminder kinds reported by the thermostat, unknown kinds use the raw kind
+REMINDER_NAMES: dict[str, str] = {
+    "filter1": "Filter 1 reminder",
+    "filter2": "Filter 2 reminder",
+    "uvBulb": "UV bulb reminder",
+    "humidifiedPad": "Humidifier pad reminder",
+    "pureAir": "Pure air reminder",
+    "maintenance": "Maintenance reminder",
+    "ventilationMaintenance": "Ventilation maintenance reminder",
+    "ventilationFilter": "Ventilation filter reminder",
+}
 
 
 class S30ReminderSensor(S30BaseEntityMixin, SensorEntity):
@@ -33,26 +44,28 @@ class S30ReminderSensor(S30BaseEntityMixin, SensorEntity):
     )
 
     def __init__(self, hass: HomeAssistant, manager: Manager, system: lennox_system, reminder: LennoxReminder) -> None:
+        """Initialize the reminder sensor."""
         super().__init__(manager, system)
         self._hass = hass
         self._reminder: LennoxReminder = reminder
-        self._myname = f"{self._system.name}_reminder_{reminder.kind}"
+        self._attr_name = REMINDER_NAMES.get(reminder.kind, reminder.kind)
         # Only reminders configured on the thermostat are enabled by default
         self._attr_entity_registry_enabled_default = reminder.enabled is True
 
     async def async_added_to_hass(self) -> None:
         """Run when entity about to be added to hass."""
-        _LOGGER.debug("async_added_to_hass S30ReminderSensor myname [%s]", self._myname)
+        _LOGGER.debug("async_added_to_hass S30ReminderSensor entity [%s]", self.log_name)
         self._reminder.register_on_update_callback(self.update_callback)
         await super().async_added_to_hass()
 
     def update_callback(self) -> None:
-        """Callback to execute on data change"""
-        _LOGGER.debug("update_callback S30ReminderSensor myname [%s]", self._myname)
+        """Call back to execute on data change."""
+        _LOGGER.debug("update_callback S30ReminderSensor entity [%s]", self.log_name)
         self.schedule_update_ha_state()
 
     @property
     def unique_id(self) -> str:
+        """Return the unique ID."""
         return (self._system.unique_id + UNIQUE_ID_SUFFIX_REMINDER + str(self._reminder.reminder_id)).replace("-", "")
 
     @property
@@ -90,25 +103,25 @@ class S30ReminderSensor(S30BaseEntityMixin, SensorEntity):
         return round(self._reminder.remaining_pct / 100 * self._reminder.reminder_time / 3600)
 
     @property
-    def name(self) -> str:
-        return self._myname
-
-    @property
     def native_value(self) -> int | None:
+        """Return the percent of the reminder remaining."""
         if self._reminder.enabled is not True or self._reminder.is_valid is not True:
             return None
         return self._reminder.remaining_pct
 
     @property
     def native_unit_of_measurement(self) -> str:
+        """Return the native unit of measurement."""
         return PERCENTAGE
 
     @property
     def state_class(self) -> SensorStateClass:
+        """Return the state class."""
         return SensorStateClass.MEASUREMENT
 
     @property
     def device_info(self) -> DeviceInfo:
+        """Return device info."""
         return {
             "identifiers": {(LENNOX_DOMAIN, self._system.unique_id)},
         }
