@@ -31,7 +31,7 @@ apply:
       selector:
         boolean: null
     prefer_rgb_color:
-      description: Whether to prefer RGB color adjustment over light color temperature when possible. 🌈
+      description: Whether to prefer RGB color over color temperature for this call only (defaults to `false`). Use `adaptive_lighting.change_switch_settings` to change it for subsequent automatic adaptations. 🌈
       example: false
       selector:
         boolean: null
@@ -62,6 +62,17 @@ set_manual_control:
       default: true
       selector:
         boolean: null
+get_configuration:
+  description: Returns the saved runtime-adjustable settings of one Adaptive Lighting profile.
+  fields:
+    entity_id:
+      description: Entity ID of the switch. 📝
+      required: true
+      selector:
+        entity:
+          integration: adaptive_lighting
+          domain: switch
+          multiple: false
 change_switch_settings:
   description: Change any settings you'd like in the switch. All options here are the same as in the config flow.
   target:
@@ -170,6 +181,11 @@ change_switch_settings:
       example: false
       selector:
         boolean: null
+    use_xy_for_color_temp:
+      description: Send CIE `xy_color` on the Planckian locus instead of `rgb_color` for color temperature adaptation on lights that support `xy` but not `color_temp`. Ignored when `prefer_rgb_color` is enabled or when using the RGB sleep color.
+      required: false
+      selector:
+        boolean: null
     expand_light_groups:
       description: Expand light groups to their members (`true`, default). Set `false` to send commands to the group and track manual control for the group. Explicit member targets in services stay individual targets.
       required: false
@@ -187,7 +203,11 @@ change_switch_settings:
       required: false
       example: 0
       selector:
-        boolean: null
+        number:
+          min: 0
+          max: 10000
+          mode: box
+          unit_of_measurement: ms
     sleep_brightness:
       description: Brightness percentage of lights in sleep mode. 😴
       required: false
