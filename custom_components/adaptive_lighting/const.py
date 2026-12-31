@@ -113,11 +113,11 @@ CONF_ADAPT_ONLY_ON_BARE_TURN_ON, DEFAULT_ADAPT_ONLY_ON_BARE_TURN_ON = (
     False,
 )
 DOCS[CONF_ADAPT_ONLY_ON_BARE_TURN_ON] = (
-    "When turning lights on initially. If set to `true`, AL adapts only if `light.turn_on` is "
-    "invoked without specifying color or brightness. ❌🌈 "
-    "This e.g., prevents adaptation when activating a scene and marks the light as manually controlled. "
-    "If `false`, AL adapts regardless of the presence of color or brightness in the initial `service_data`. "
-    "Needs `take_over_control` enabled. 🕵️"
+    "When `true`, brightness or color specified in `light.turn_on` is marked as manually "
+    "controlled only if that adaptation is enabled on the profile. This preserves values set "
+    "by scenes; with `pause_changed`, other enabled attributes can still adapt. "
+    "When `false`, explicit values do not pause adaptation on turn-on. "
+    "Requires `take_over_control`. 🕵️"
 )
 
 CONF_MANUAL_CONTROL_ON_EXTERNAL_TURN_ON, DEFAULT_MANUAL_CONTROL_ON_EXTERNAL_TURN_ON = (
@@ -134,6 +134,16 @@ CONF_PREFER_RGB_COLOR, DEFAULT_PREFER_RGB_COLOR = "prefer_rgb_color", False
 DOCS[CONF_PREFER_RGB_COLOR] = (
     "Whether to prefer RGB color adjustment over "
     "light color temperature when possible. 🌈"
+)
+
+CONF_USE_XY_FOR_COLOR_TEMP, DEFAULT_USE_XY_FOR_COLOR_TEMP = (
+    "use_xy_for_color_temp",
+    False,
+)
+DOCS[CONF_USE_XY_FOR_COLOR_TEMP] = (
+    "Send CIE `xy_color` on the Planckian locus instead of `rgb_color` for color "
+    "temperature adaptation on lights that support `xy` but not `color_temp`. "
+    "Ignored when `prefer_rgb_color` is enabled or when using the RGB sleep color."
 )
 
 CONF_SEPARATE_TURN_ON_COMMANDS, DEFAULT_SEPARATE_TURN_ON_COMMANDS = (
@@ -367,6 +377,7 @@ DOCS[ATTR_ADAPT_COLOR] = "Whether to adapt the color on supporting lights. 🌈"
 ATTR_ADAPT_BRIGHTNESS = "adapt_brightness"
 DOCS[ATTR_ADAPT_BRIGHTNESS] = "Whether to adapt the brightness of the light. 🌞"
 
+SERVICE_GET_CONFIGURATION = "get_configuration"
 SERVICE_SET_MANUAL_CONTROL = "set_manual_control"
 CONF_MANUAL_CONTROL = "manual_control"
 DOCS[CONF_MANUAL_CONTROL] = "Whether to manually control the lights. 🔒"
@@ -396,20 +407,97 @@ DOCS_MANUAL_CONTROL = {
 DOCS_APPLY = {
     CONF_ENTITY_ID: "The `entity_id` of the switch with the settings to apply. 📝",
     CONF_LIGHTS: "A light (or list of lights) to apply the settings to. 💡",
+    CONF_PREFER_RGB_COLOR: (
+        "Whether to prefer RGB color over color temperature for this call only "
+        "(defaults to `false`). Use `adaptive_lighting.change_switch_settings` to "
+        "change it for subsequent automatic adaptations. 🌈"
+    ),
 }
 
-# Basic options shown at top level in options flow (not in collapsed section)
-BASIC_OPTIONS: set[str] = {
-    CONF_LIGHTS,
-    CONF_MIN_BRIGHTNESS,
-    CONF_MAX_BRIGHTNESS,
-    CONF_MIN_COLOR_TEMP,
-    CONF_MAX_COLOR_TEMP,
-    CONF_SLEEP_BRIGHTNESS,
-    CONF_SLEEP_COLOR_TEMP,
-    CONF_TRANSITION,
-    CONF_INTERVAL,
+# Section order and field order in the UI. Unlisted options stay at the top level.
+OPTION_SECTIONS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "sleep": (
+        "Sleep mode",
+        (
+            CONF_SLEEP_BRIGHTNESS,
+            CONF_SLEEP_COLOR_TEMP,
+            CONF_ADAPT_UNTIL_SLEEP,
+            CONF_INTENSITY_FLOOR,
+            CONF_SLEEP_TRANSITION,
+            CONF_SLEEP_RGB_OR_COLOR_TEMP,
+            CONF_SLEEP_RGB_COLOR,
+        ),
+    ),
+    "sunrise": (
+        "Sunrise",
+        (
+            CONF_SUNRISE_TIME,
+            CONF_MIN_SUNRISE_TIME,
+            CONF_MAX_SUNRISE_TIME,
+            CONF_SUNRISE_OFFSET,
+        ),
+    ),
+    "sunset": (
+        "Sunset",
+        (
+            CONF_SUNSET_TIME,
+            CONF_MIN_SUNSET_TIME,
+            CONF_MAX_SUNSET_TIME,
+            CONF_SUNSET_OFFSET,
+        ),
+    ),
+    "transition": (
+        "Transition",
+        (
+            CONF_INITIAL_TRANSITION,
+            CONF_TRANSITION,
+            CONF_BRIGHTNESS_MODE,
+            CONF_BRIGHTNESS_MODE_TIME_DARK,
+            CONF_BRIGHTNESS_MODE_TIME_LIGHT,
+            CONF_COLOR_TEMP_MODE,
+            CONF_COLOR_TEMP_MODE_TIME_DARK,
+            CONF_COLOR_TEMP_MODE_TIME_LIGHT,
+        ),
+    ),
+    "misc": (
+        "Advanced settings",
+        (
+            CONF_PREFER_RGB_COLOR,
+            CONF_USE_XY_FOR_COLOR_TEMP,
+            CONF_INTERVAL,
+            CONF_TAKE_OVER_CONTROL,
+            CONF_TAKE_OVER_CONTROL_MODE,
+            CONF_DETECT_NON_HA_CHANGES,
+            CONF_DETECT_COLOR_MODE_CHANGES,
+            CONF_AUTORESET_CONTROL,
+            CONF_ONLY_ONCE,
+            CONF_ADAPT_ONLY_ON_BARE_TURN_ON,
+            CONF_MANUAL_CONTROL_ON_EXTERNAL_TURN_ON,
+            CONF_RESET_MANUAL_CONTROL_ON_SLEEP_MODE_CHANGE,
+            CONF_SEPARATE_TURN_ON_COMMANDS,
+            CONF_SEND_SPLIT_DELAY,
+            CONF_ADAPT_DELAY,
+            CONF_SKIP_REDUNDANT_COMMANDS,
+            CONF_INTERCEPT,
+            CONF_MULTI_LIGHT_INTERCEPT,
+            CONF_INCLUDE_CONFIG_IN_ATTRIBUTES,
+            CONF_EXPAND_LIGHT_GROUPS,
+        ),
+    ),
 }
+
+
+def partition_options[T](
+    values: dict[str, T],
+) -> tuple[dict[str, T], dict[str, dict[str, T]]]:
+    """Split option values into top-level fields and ordered sections."""
+    sections = {
+        section: {key: values[key] for key in fields if key in values}
+        for section, (_, fields) in OPTION_SECTIONS.items()
+    }
+    section_fields = {key for fields in sections.values() for key in fields}
+    top = {key: value for key, value in values.items() if key not in section_fields}
+    return top, sections
 
 
 def int_between(min_int: int, max_int: int) -> vol.All:
@@ -431,6 +519,7 @@ VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
     (CONF_MIN_COLOR_TEMP, DEFAULT_MIN_COLOR_TEMP, int_between(1000, 10000)),
     (CONF_MAX_COLOR_TEMP, DEFAULT_MAX_COLOR_TEMP, int_between(1000, 10000)),
     (CONF_PREFER_RGB_COLOR, DEFAULT_PREFER_RGB_COLOR, bool),
+    (CONF_USE_XY_FOR_COLOR_TEMP, DEFAULT_USE_XY_FOR_COLOR_TEMP, bool),
     (CONF_SLEEP_BRIGHTNESS, DEFAULT_SLEEP_BRIGHTNESS, int_between(1, 100)),
     (
         CONF_SLEEP_RGB_OR_COLOR_TEMP,
@@ -545,6 +634,14 @@ VALIDATION_TUPLES: list[tuple[str, Any, Any]] = [
 ]
 
 
+# The documented profile options that can be modified after setup.
+CHANGEABLE_SETTINGS_VALIDATORS = {
+    key: validator
+    for key, _, validator in VALIDATION_TUPLES
+    if key not in (CONF_INTERVAL, CONF_NAME, CONF_LIGHTS)
+}
+
+
 def timedelta_as_int(value: timedelta) -> float:
     """Convert a `datetime.timedelta` object to an integer.
 
@@ -633,12 +730,17 @@ def change_switch_settings_schema() -> dict[vol.Marker, Any]:
     args: dict[vol.Marker, Any] = {
         vol.Optional(CONF_USE_DEFAULTS, default="current"): cv.string,
     }
-    # Modifying these after init isn't possible
-    skip = (CONF_INTERVAL, CONF_NAME, CONF_LIGHTS)
-    for k, _, valid in VALIDATION_TUPLES:
-        if k not in skip:
-            args[vol.Optional(k)] = valid
+    args.update(
+        (vol.Optional(key), validator)
+        for key, validator in CHANGEABLE_SETTINGS_VALIDATORS.items()
+    )
     return args
+
+
+# Require a scalar ID before adapting it to the shared service resolver's list input.
+GET_CONFIGURATION_SCHEMA = vol.Schema(
+    {vol.Required(CONF_ENTITY_ID): vol.All(cv.entity_id, cv.ensure_list)},
+)
 
 
 SET_MANUAL_CONTROL_SCHEMA = vol.Schema(
