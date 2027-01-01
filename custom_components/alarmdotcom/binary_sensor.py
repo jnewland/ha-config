@@ -6,6 +6,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Generic
 
 import _pyalarmdotcomajax as pyadc
@@ -22,8 +23,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import DiscoveryInfoType
 
 from .binary_sensor_words import LANG_DOOR, LANG_WINDOW
+from .camera_api import CameraInventoryResponseError
 from .camera_detection import CameraDetectionSensor, log_camera_detection
-from .const import DOMAIN
+from .const import CONF_IGNORE_MIXED_ANALYTICS, DOMAIN
 from .entity import (
     AdcControllerT,
     AdcEntity,
@@ -84,27 +86,52 @@ async def async_setup_entry(
         )
 
     camera_ids = {camera.id for camera in hub.api.cameras}
+    camera_names: dict[str, str] = {}
+    camera_discovery_complete = False
     if (session := config_entry.runtime_data.camera_session) is not None:
         try:
-            camera_ids.update(str(camera["id"]) for camera in await session.get_camera_list())
-        except Exception:
-            # Video account permissions must never prevent security sensors loading.
-            log.debug("Camera analytics discovery unavailable; security sensors continue.")
+            cameras = await session.get_camera_list()
+            camera_names = {
+                str(camera["id"]): str(camera.get("description") or camera["id"])
+                for camera in cameras
+            }
+            camera_ids.update(camera_names)
+            camera_discovery_complete = getattr(session, "camera_inventory_complete", True) is not False
+        except CameraInventoryResponseError:
+            # Keep discovery incomplete so existing detection entities survive.
+            pass
+        except Exception as err:
+            # A transient discovery error must not delete existing detection entities.
+            # Do not log the exception text, which may contain account data.
+            log.warning(
+                "Camera analytics discovery unavailable (%s); existing detection entities will be preserved.",
+                type(err).__name__,
+            )
     entities.extend(
-        CameraDetectionSensor(hub, resource_id, classification)
+        CameraDetectionSensor(
+            hub, resource_id, classification, camera_name=camera_names.get(resource_id),
+            ignore_mixed=config_entry.options.get(CONF_IGNORE_MIXED_ANALYTICS, False) is True,
+        )
         for resource_id in sorted(camera_ids)
         for classification in ("person", "vehicle", "animal", "package")
     )
     if camera_ids:
+        # Correlate analytics without logging a camera name or account/device ID.
+        sources = {key: index for index, key in enumerate(sorted(camera_ids), 1)}
         config_entry.async_on_unload(hub.api.events.subscribe(
-            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, log_camera_detection, ids=sorted(camera_ids),
+            pyadc.EventBrokerTopic.DEVICE_ACTIVITY, partial(log_camera_detection, sources=sources), ids=sorted(camera_ids),
         ))
     async_add_entities(entities)
 
     current_entity_ids = {entity.entity_id for entity in entities}
     current_unique_ids = {uid for uid in (entity.unique_id for entity in entities) if uid is not None}
     await cleanup_orphaned_entities_and_devices(
-        hass, config_entry, current_entity_ids, current_unique_ids, "binary_sensor"
+        hass, config_entry, current_entity_ids, current_unique_ids, "binary_sensor",
+        preserve_unique_id_suffixes=(
+            () if camera_discovery_complete else (
+                "_person_detected", "_vehicle_detected", "_animal_detected", "_package_detected",
+            )
+        ),
     )
 
 #
@@ -150,13 +177,13 @@ def supported_fn(hub: AlarmHub, resource_id: str) -> bool:
     return resource.attributes.device_type not in SENSOR_SUBTYPE_BLACKLIST
 
 @callback
-def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
+def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool | None:
     """Return the state of the binary sensor."""
 
     resource = hub.api.sensors.get(sensor_id) or hub.api.water_sensors.get(sensor_id)
 
-    if resource is None or resource.attributes.state == pyadc.sensor.SensorState.UNKNOWN:
-        return False
+    if resource is None:
+        return None
 
     # Glass-break detectors may retain a stale activated state after restoration.
     # The explicit normal status reported by the panel takes precedence.
@@ -166,7 +193,33 @@ def is_on_fn(hub: AlarmHub, sensor_id: str) -> bool:
     ) and resource.attributes.open_closed_status == 3:
         return False
 
-    return (resource.attributes.state.value % 2) == 0
+    # OPENED_CLOSED describes a transition, not a confirmed final state.
+    # Unknown or ambiguous REST values must not masquerade as a closed door.
+    state = pyadc.sensor.SensorState
+    if resource.attributes.state in (state.OPEN, state.ACTIVE, state.WET, state.LOW, state.ISSUE):
+        return True
+    if resource.attributes.state in (state.CLOSED, state.IDLE, state.DRY, state.FULL, state.OK):
+        return False
+
+    # Freeze zones can report numeric state 0 while the apps still have a
+    # usable open/closed code. Both APKs treat deviceStatus 3 as open and 2 as
+    # the resting code. A zero status is the parser default, not a measured
+    # temperature. Only an explicit provider OK label with normal flags can
+    # report no active cold alarm for an unmonitored zone.
+    if resource.attributes.device_type is pyadc.sensor.SensorSubtype.FREEZE_SENSOR:
+        status = resource.attributes.open_closed_status
+        if status == 3:
+            return True
+        if status == 2:
+            return False
+        if (
+            status == 0
+            and getattr(resource.attributes, "is_malfunctioning", None) is False
+            and getattr(resource.attributes, "is_monitoring_enabled", None) is False
+            and str(getattr(resource.attributes, "display_state_text", "")).strip().casefold() == "ok"
+        ):
+            return False
+    return None
 
 @callback
 def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | None:
@@ -198,6 +251,13 @@ def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | 
     #
 
     if isinstance(resource, pyadc.water_sensor.WaterSensor):
+        # Model 10541 identifies the inline Moen Flo shutoff, not a moisture
+        # detector puck. Its status must not assert that water is present just
+        # because the generic water-sensor resource encodes it as DRY/WET.
+        if resource.attributes.device_model_id == 10541 or resource.attributes.state in (
+            pyadc.sensor.SensorState.ISSUE, pyadc.sensor.SensorState.OK,
+        ):
+            return BinarySensorDeviceClass.PROBLEM
         return BinarySensorDeviceClass.MOISTURE
 
     #
@@ -209,8 +269,8 @@ def device_class_fn(hub: AlarmHub, sensor_id: str) -> BinarySensorDeviceClass | 
         pyadc.sensor.SensorSubtype.SMOKE_DETECTOR: BinarySensorDeviceClass.SMOKE,
         pyadc.sensor.SensorSubtype.CO_DETECTOR: BinarySensorDeviceClass.CO,
         pyadc.sensor.SensorSubtype.PANIC_BUTTON: BinarySensorDeviceClass.SAFETY,
-        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR: BinarySensorDeviceClass.VIBRATION,
-        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR: BinarySensorDeviceClass.VIBRATION,
+        pyadc.sensor.SensorSubtype.GLASS_BREAK_DETECTOR: getattr(BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION),
+        pyadc.sensor.SensorSubtype.PANEL_GLASS_BREAK_DETECTOR: getattr(BinarySensorDeviceClass, "GLASS_BREAK", BinarySensorDeviceClass.VIBRATION),
         pyadc.sensor.SensorSubtype.MOTION_SENSOR: BinarySensorDeviceClass.MOTION,
         pyadc.sensor.SensorSubtype.PANEL_MOTION_SENSOR: BinarySensorDeviceClass.MOTION,
         pyadc.sensor.SensorSubtype.FIXED_PANIC: BinarySensorDeviceClass.SAFETY,
@@ -259,7 +319,7 @@ class AdcBinarySensorEntityDescription(
 ):
     """Base Alarm.com binary sensor entity description."""
 
-    is_on_fn: Callable[[AlarmHub, str], bool]
+    is_on_fn: Callable[[AlarmHub, str], bool | None]
     """Return whether the binary sensor is on."""
     device_class_fn: Callable[[AlarmHub, str], BinarySensorDeviceClass | None]
     """Return the device class for the binary sensor."""
@@ -275,12 +335,18 @@ def sensor_extra_attrib_fn(device: pyadc.base.AdcDeviceResource) -> dict[str, st
     (see #14) -- surfacing it directly on the entity avoids that step.
     """
 
-    return {"resource_id": device.id}
+    attributes = {"resource_id": device.id}
+    label = getattr(device.attributes, "display_state_text", None)
+    if isinstance(label, str) and label.strip():
+        attributes["display_state_text"] = label.strip()
+    return attributes
 
 ENTITY_DESCRIPTIONS: list[AdcEntityDescription] = [
-    AdcBinarySensorEntityDescription[pyadc.sensor.Sensor, pyadc.SensorController](
+    AdcBinarySensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
         key="sensor",
-        controller_fn=lambda hub, _: hub.api.sensors,
+        controller_fn=lambda hub, resource_id: (
+            hub.api.sensors if resource_id in hub.api.sensors else hub.api.water_sensors
+        ),
         is_on_fn=is_on_fn,
         device_class_fn=device_class_fn,
         supported_fn=supported_fn,
@@ -328,6 +394,10 @@ class AdcBinarySensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], Binary
 
         if isinstance(message, pyadc.ResourceEventMessage):
             self._attr_is_on = self.entity_description.is_on_fn(self.hub, self.resource_id)
+            self._attr_device_class = self.entity_description.device_class_fn(self.hub, self.resource_id)
+            device = self.hub.api.managed_devices.get(self.resource_id)
+            if device is not None:
+                self._attr_extra_state_attributes = self.entity_description.extra_attrib_fn(device)
 
 @callback
 def _resource_id_from_trouble_condition(hub: AlarmHub, condition: pyadc.trouble_condition.TroubleCondition) -> str | None:
@@ -362,6 +432,8 @@ def _conditions_for_resource(
     ]
 
 SYSTEM_TROUBLE_SENSORS: list[tuple[pyadc.trouble_condition.TroubleConditionType, str]] = [
+    (pyadc.trouble_condition.TroubleConditionType.PanelFreezeAlarm, "Panel Freeze Alarm Reported"),
+    (pyadc.trouble_condition.TroubleConditionType.FreezeSensorTrouble, "Freeze Sensor Trouble"),
     (pyadc.trouble_condition.TroubleConditionType.ACFailure, "AC Failure"),
     (pyadc.trouble_condition.TroubleConditionType.SensorLowBattery, "Sensor Low Battery"),
     (pyadc.trouble_condition.TroubleConditionType.PanelLowBattery, "Panel Low Battery"),

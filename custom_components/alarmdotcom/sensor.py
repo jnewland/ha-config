@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Generic
 
 import _pyalarmdotcomajax as pyadc
@@ -15,7 +16,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature, UnitOfVolume
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -27,6 +28,7 @@ from .entity import (
     AdcEntity,
     AdcEntityDescription,
     AdcManagedDeviceT,
+    available_fn,
 )
 from .util import cleanup_orphaned_entities_and_devices
 
@@ -86,12 +88,34 @@ async def async_setup_entry(
         AdcRecentActivitySensor(hub=hub, activity_feed_tracker=activity_feed_tracker),
     ]
 
-    all_entities = [*entities, *battery_summary_entities, *auto_off_summary_entities, *activity_feed_entities]
+    water_meter_entities: list[AdcWaterMeterSensorEntity] = [
+        AdcWaterMeterSensorEntity(hub=hub, resource_id=meter.id, description=description)
+        for meter in hub.api.water_meters
+        for description in WATER_METER_SENSOR_DESCRIPTIONS
+    ]
+
+    all_entities = [
+        *entities,
+        *water_meter_entities,
+        *battery_summary_entities,
+        *auto_off_summary_entities,
+        *activity_feed_entities,
+        AdcRefreshErrorSensor(hub),
+        AdcHealthSensor(hub, "last_successful_refresh", "Last successful refresh", lambda h: h.api.last_successful_refresh),
+        AdcHealthSensor(hub, "websocket_status", "WebSocket status", websocket_status),
+        AdcHealthSensor(hub, "websocket_reconnections", "WebSocket reconnections", lambda h: h.api.ws_controller.retry_handshakes),
+        AdcHealthSensor(hub, "last_websocket_connection", "Last WebSocket connection", lambda h: h.api.ws_controller.last_handshake),
+        AdcHealthSensor(hub, "session_repair_attempts", "Session repair attempts", lambda h: h.api.session_repair_attempts),
+    ]
     async_add_entities(all_entities)
 
     current_entity_ids = {entity.entity_id for entity in all_entities}
     current_unique_ids = {uid for uid in (entity.unique_id for entity in all_entities) if uid is not None}
-    await cleanup_orphaned_entities_and_devices(hass, config_entry, current_entity_ids, current_unique_ids, "sensor")
+    # A missing meter on a transiently incomplete inventory is not proof it was removed.
+    await cleanup_orphaned_entities_and_devices(
+        hass, config_entry, current_entity_ids, current_unique_ids, "sensor",
+        preserve_unique_id_suffixes=("_water_usage_today", "_average_daily_water_usage", "_water_issues_count"),
+    )
 
 
 @callback
@@ -125,7 +149,7 @@ def battery_classification_supported_fn(hub: AlarmHub, resource_id: str) -> bool
         return False
 
     classification = getattr(resource.attributes, "battery_level_classification", None)
-    return classification is not None
+    return classification not in (None, pyadc.base.BatteryLevel.NONE)
 
 
 @callback
@@ -137,10 +161,44 @@ def battery_classification_native_value_fn(hub: AlarmHub, resource_id: str) -> s
         return None
 
     classification = getattr(resource.attributes, "battery_level_classification", None)
-    if classification is None:
+    if classification in (None, pyadc.base.BatteryLevel.NONE):
         return None
 
     return BATTERY_CLASSIFICATION_LABELS.get(classification, str(classification).title())
+
+
+@callback
+def remote_temperature_supported_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Only the observed remote resource type provides these entities."""
+    return isinstance(hub.api.managed_devices.get(resource_id), pyadc.remote_temperature_sensor.RemoteTemperatureSensor)
+
+
+@callback
+def remote_humidity_supported_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Expose humidity only when the sensor explicitly advertises support."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return remote_temperature_supported_fn(hub, resource_id) and resource.attributes.supports_humidity
+
+
+@callback
+def remote_temperature_available_fn(hub: AlarmHub, resource_id: str) -> bool:
+    """Do not present the cached reading from an offline/malfunctioning sensor as live."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return available_fn(hub, resource_id) and not resource.attributes.is_malfunctioning
+
+
+@callback
+def remote_temperature_native_value_fn(hub: AlarmHub, resource_id: str) -> float | None:
+    """Return a reading, retaining zero and negative temperatures."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return resource.attributes.ambient_temp if isinstance(resource, pyadc.remote_temperature_sensor.RemoteTemperatureSensor) else None
+
+
+@callback
+def remote_humidity_native_value_fn(hub: AlarmHub, resource_id: str) -> float | None:
+    """Return humidity only from the supported remote sensor model."""
+    resource = hub.api.managed_devices.get(resource_id)
+    return resource.attributes.humidity_level if isinstance(resource, pyadc.remote_temperature_sensor.RemoteTemperatureSensor) else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -151,11 +209,32 @@ class AdcSensorEntityDescription(
 ):
     """Base Alarm.com sensor entity description."""
 
-    native_value_fn: Callable[[AlarmHub, str], str | int | None]
+    native_value_fn: Callable[[AlarmHub, str], str | int | float | None]
     """Return the sensor native value."""
 
 
 ENTITY_DESCRIPTIONS: list[AdcSensorEntityDescription] = [
+    AdcSensorEntityDescription[pyadc.remote_temperature_sensor.RemoteTemperatureSensor, pyadc.RemoteTemperatureSensorController](
+        key="ambient_temp",
+        controller_fn=lambda hub, resource_id: hub.api.remote_temperature_sensors,
+        name=None,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=SensorStateClass.MEASUREMENT,
+        supported_fn=remote_temperature_supported_fn,
+        available_fn=remote_temperature_available_fn,
+        native_value_fn=remote_temperature_native_value_fn,
+    ),
+    AdcSensorEntityDescription[pyadc.remote_temperature_sensor.RemoteTemperatureSensor, pyadc.RemoteTemperatureSensorController](
+        key="humidity_level",
+        controller_fn=lambda hub, resource_id: hub.api.remote_temperature_sensors,
+        name="Humidity",
+        device_class=SensorDeviceClass.HUMIDITY,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        supported_fn=remote_humidity_supported_fn,
+        available_fn=remote_temperature_available_fn,
+        native_value_fn=remote_humidity_native_value_fn,
+    ),
     AdcSensorEntityDescription[pyadc.base.AdcDeviceResource, pyadc.BaseController](
         key="battery_level_pct",
         controller_fn=lambda hub, resource_id: hub.api.get_controller(resource_id),
@@ -198,7 +277,89 @@ class AdcSensorEntity(AdcEntity[AdcManagedDeviceT, AdcControllerT], SensorEntity
         """Update entity state."""
 
         if isinstance(message, pyadc.ResourceEventMessage):
+            if self.entity_description.device_class == SensorDeviceClass.TEMPERATURE:
+                resource = self.hub.api.managed_devices.get(self.resource_id)
+                if resource is not None:
+                    self._attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS if resource.attributes.uses_celsius else UnitOfTemperature.FAHRENHEIT
             self._attr_native_value = self.entity_description.native_value_fn(self.hub, self.resource_id)
+
+
+def websocket_status(hub: AlarmHub) -> str | None:
+    """Report the live socket independently of polling health."""
+    controller = hub.api.ws_controller
+    if controller is None:
+        return None
+    return "connected" if controller.connected else "disconnected"
+
+
+class AdcHealthSensor(SensorEntity):
+    """Read cached health values without requesting cloud updates."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_should_poll = True
+
+    def __init__(self, hub: AlarmHub, key: str, name: str,
+                 read: Callable[[AlarmHub], datetime | int | str | None]) -> None:
+        """Associate the diagnostic with the existing system device."""
+        self.hub = hub
+        self._read = read
+        self._attr_name = name
+        self._attr_unique_id = f"{hub.config_entry.entry_id}_{key}"
+        if key in {"last_successful_refresh", "last_websocket_connection"}:
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        system_id = getattr(hub.api.active_system, "id", None)
+        if isinstance(system_id, str) and system_id:
+            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, system_id)})
+
+    async def async_update(self) -> None:
+        """Sample the local bridge during the Home Assistant polling cycle."""
+        self._attr_native_value = self._read(self.hub)
+        if self._read is websocket_status:
+            reconciled = getattr(self.hub.api, "last_successful_reconcile", None)
+            client = self.hub.api.ws_controller
+            self._attr_extra_state_attributes = {} if client is None else {
+                "transport_state": client.state.value,
+                "last_close_code": getattr(client, "last_close_code", None),
+                "last_failure_stage": getattr(client, "last_failure_stage", None),
+                "last_failure_type": getattr(client, "last_failure_type", None),
+                "last_1008_category": getattr(client, "last_1008_category", None),
+                "last_1008_text_frames": getattr(client, "last_1008_text_frames", None),
+                "policy_closures": getattr(client, "policy_closures", None),
+                "handshake_timeouts": getattr(client, "handshake_timeouts", None),
+                "retry_delay_s": getattr(client, "retry_delay_s", None),
+                "stable_reconnections": self.hub.websocket_reconnections,
+                "last_1008_stream_s": getattr(client, "last_1008_stream_s", None),
+                "last_1008_token_request_age_s": getattr(client, "last_1008_token_request_age_s", None),
+                "stale_context_discards": getattr(client, "stale_context_discards", 0),
+                "last_successful_reconcile": reconciled.isoformat() if isinstance(reconciled, datetime) else None,
+                "fallback_requests": getattr(self.hub, "fallback_requests", 0),
+                "reconcile_failures": getattr(self.hub.api, "reconcile_failures", 0),
+                "device_events": client.device_events,
+                "last_device_event": client.last_device_event.isoformat() if client.last_device_event else None,
+            }
+
+
+class AdcRefreshErrorSensor(SensorEntity):
+    """Report controller failures from the most recent completed full refresh."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_name = "Last refresh errors"
+    _attr_should_poll = True
+
+    def __init__(self, hub: AlarmHub) -> None:
+        """Attach the diagnostic to the existing system device."""
+        self.hub = hub
+        self._attr_unique_id = f"{hub.config_entry.entry_id}_last_refresh_errors"
+        system_id = getattr(hub.api.active_system, "id", None)
+        if isinstance(system_id, str) and system_id:
+            self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, system_id)})
+
+    async def async_update(self) -> None:
+        """Sample the cached count without issuing another cloud request."""
+        api = self.hub.api
+        self._attr_native_value = api.last_refresh_errors if api.has_completed_refresh else None
 
 
 class AdcBatterySummarySensor(SensorEntity):
@@ -253,11 +414,12 @@ class AdcBatterySummarySensor(SensorEntity):
 
     @callback
     def _event_handler(self, message: pyadc.EventBrokerMessage) -> None:
-        """Recompute and push state on any resource add/update - mirrors AdcEntity.event_handler."""
+        """Refresh the summary when a resource is added, updated, or removed."""
 
         if message.topic in (
             pyadc.EventBrokerTopic.RESOURCE_ADDED,
             pyadc.EventBrokerTopic.RESOURCE_UPDATED,
+            pyadc.EventBrokerTopic.RESOURCE_DELETED,
         ):
             self._recompute(message)
             self.async_write_ha_state()
@@ -326,6 +488,120 @@ class AdcActiveAutoOffTimersSensor(SensorEntity):
 
         self._recompute()
         self.async_write_ha_state()
+
+
+@dataclass(frozen=True, kw_only=True)
+class AdcWaterMeterSensorEntityDescription(SensorEntityDescription):
+    """Alarm.com water meter sensor entity description."""
+
+    native_value_fn: Callable[[pyadc.water_meter.WaterMeter], int | float | None]
+    volume_device_class: SensorDeviceClass | None = None
+
+
+WATER_METER_SENSOR_DESCRIPTIONS: tuple[AdcWaterMeterSensorEntityDescription, ...] = (
+    AdcWaterMeterSensorEntityDescription(
+        key="water_usage_today",
+        name="Water Usage Today",
+        volume_device_class=SensorDeviceClass.WATER,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_value_fn=lambda meter: meter.attributes.water_usage_today,
+    ),
+    AdcWaterMeterSensorEntityDescription(
+        key="average_daily_water_usage",
+        name="Average Daily Water Usage",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:water",
+        native_value_fn=lambda meter: meter.attributes.average_daily_water_usage,
+    ),
+    AdcWaterMeterSensorEntityDescription(
+        key="water_issues_count",
+        name="Water Issues",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:water-alert",
+        native_value_fn=lambda meter: meter.attributes.water_issues_count,
+    ),
+)
+
+
+class AdcWaterMeterSensorEntity(SensorEntity):
+    """Alarm.com water meter sensor entity supporting standalone and shared-ID meters."""
+
+    entity_description: AdcWaterMeterSensorEntityDescription
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        hub: AlarmHub,
+        resource_id: str,
+        description: AdcWaterMeterSensorEntityDescription,
+    ) -> None:
+        """Initialize the water meter sensor."""
+        self.hub = hub
+        self.resource_id = resource_id
+        self.entity_description = description
+        self._removal_requested = False
+
+        meter = hub.api.water_meters.get(resource_id)
+        name = meter.name if meter is not None else resource_id
+        self._attr_unique_id = f"{resource_id}_{description.key}"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, resource_id)}, name=name)
+        self._refresh_from_meter()
+
+    @callback
+    def _refresh_from_meter(self) -> None:
+        """Refresh state, availability, and unit from the WaterMeter resource."""
+        meter = self.hub.api.water_meters.get(self.resource_id)
+        if self.entity_description.key == "water_issues_count":
+            required = getattr(meter.attributes, "requires_calibration_setup", None) if meter else None
+            self._attr_extra_state_attributes = {"requires_calibration_setup": required} if isinstance(required, bool) else {}
+        self._attr_available = self.hub.available and meter is not None
+        if meter is None:
+            self._attr_native_value = None
+            return
+
+        self._attr_native_value = self.entity_description.native_value_fn(meter)
+        if self.entity_description.key in ("water_usage_today", "average_daily_water_usage"):
+            if meter.attributes.volume_unit == pyadc.water_meter.WaterVolumeUnit.GALLONS:
+                self._attr_native_unit_of_measurement = UnitOfVolume.GALLONS
+                self._attr_device_class = self.entity_description.volume_device_class
+            else:
+                self._attr_native_unit_of_measurement = None
+                self._attr_device_class = None
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to updates for this resource ID."""
+        self.async_on_remove(self.hub.api.subscribe(self._event_handler, self.resource_id))
+
+    @callback
+    def _event_handler(self, message: pyadc.EventBrokerMessage) -> None:
+        """Handle resource events scoped strictly to WaterMeter resources."""
+        if message.topic == pyadc.EventBrokerTopic.CONNECTION_EVENT:
+            self._refresh_from_meter()
+            self.async_write_ha_state()
+            return
+
+        if (
+            isinstance(message, pyadc.ResourceEventMessage)
+            and message.resource is not None
+            and not isinstance(message.resource, pyadc.water_meter.WaterMeter)
+        ):
+            return
+
+        if message.topic in (
+            pyadc.EventBrokerTopic.RESOURCE_ADDED,
+            pyadc.EventBrokerTopic.RESOURCE_UPDATED,
+        ):
+            self._refresh_from_meter()
+            self.async_write_ha_state()
+        elif (
+            message.topic == pyadc.EventBrokerTopic.RESOURCE_DELETED
+            and self.hub.api.water_meters.get(self.resource_id) is None
+            and not self._removal_requested
+        ):
+            self._removal_requested = True
+            self.hass.async_create_task(self.async_remove(force_remove=True))
 
 
 class AdcRecentActivitySensor(SensorEntity):

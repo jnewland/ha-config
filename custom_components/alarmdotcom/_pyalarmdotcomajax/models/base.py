@@ -28,6 +28,8 @@ class ResourceType(StrEnum):
     SENSOR = "devices/sensor"
     SYSTEM = "systems/system"
     THERMOSTAT = "devices/thermostat"
+    REMOTE_TEMPERATURE_SENSOR = "devices/remote-temperature-sensor"
+    WATER_METER = "devices/water-meter"
     WATER_SENSOR = "devices/water-sensor"
     SWITCH = "devices/switch"
     WATER_VALVE = "devices/water-valve"
@@ -54,13 +56,11 @@ class ResourceType(StrEnum):
     # COMMERCIAL_TEMP = "devices/commercial-temperature-sensor"
     # GEO_DEVICE = "geolocation/geo-device"
     # IQ_ROUTER = "devices/iq-router"
-    # REMOTE_TEMP = "devices/remote-temperature-sensor"
     # SCENE = "automation/scene"
     # SHADE = "devices/shade"
     # SMART_CHIME = "devices/smart-chime-device"
     # SUMP_PUMP = "devices/sump-pump"
     # VALVE_SWITCH = "valve-switch"
-    # WATER_METER = "devices/water-meter"
     # X10_LIGHT = "devices/x10-light"
 
     @classmethod
