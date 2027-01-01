@@ -2,6 +2,9 @@
 
 import asyncio
 import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 
 import _pyalarmdotcomajax as pyadc
@@ -11,7 +14,9 @@ from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import selector
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -27,27 +32,35 @@ from .const import (
     CONF_ARM_HOME,
     CONF_ARM_MODE_OPTIONS,
     CONF_ARM_NIGHT,
+    CONF_CAMERA_MOBILE_LIVE_VIEW,
+    CONF_CAMERA_ON_DEMAND,
     CONF_CAMERA_STREAM_TRANSPORT,
     CONF_CAMERA_TOKEN_REFRESH_INTERVAL,
     CONF_FULL_STATE_POLL_INTERVAL,
+    CONF_IGNORE_MIXED_ANALYTICS,
     CONF_MFA_TOKEN,
     CONF_OPTIONS_DEFAULT,
     CONF_OTP,
     CONF_OTP_METHOD,
     CONF_OTP_METHODS_LIST,
+    CONF_PROVIDER,
     CONF_REMOVE_ARM_CODE,
     DOMAIN,
+    PROVIDER_ALARMCOM,
+    PROVIDER_TELUS,
+    is_vdb105_camera,
 )
 from .schema import vol
 
 LOGGER = logging.getLogger(__name__)
+SETUP_STAGE_TIMEOUT_S = 240
 LegacyArmingOptions = Literal["home", "away", "true", "false"]
 
 
 class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle an Alarmdotcom config flow."""
 
-    # Keep this aligned with the final version in async_migrate_entry.
+    # Match the final schema produced by async_migrate_entry.
     VERSION = 5
 
     def __init__(self) -> None:
@@ -68,11 +81,49 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         """Tell Home Assistant that this integration supports configuration options."""
         return ADCOptionsFlowHandler(config_entry)
 
+    @asynccontextmanager
+    async def _setup_stage(self, stage: str) -> AsyncIterator[None]:
+        """Log bounded setup steps using safe fields."""
+        started = time.monotonic()
+        LOGGER.info("Alarm.com setup [%s]: %s started.", self.flow_id, stage)
+        try:
+            async with asyncio.timeout(SETUP_STAGE_TIMEOUT_S):
+                yield
+        except (pyadc.OtpRequired, pyadc.MustConfigureMfa) as err:
+            LOGGER.info(
+                "Alarm.com setup [%s]: %s needs two-factor authentication after %.1fs (%s).",
+                self.flow_id, stage, time.monotonic() - started, type(err).__name__,
+            )
+            raise
+        except Exception as err:
+            detail = ""
+            if stage == "sign-in" and self.bridge is not None:
+                auth = self.bridge.auth_controller
+                detail = f" during {auth.login_step}"
+                if timings := auth.login_step_timings():
+                    detail += f" [{timings}]"
+            error_type = type(err).__name__
+            if isinstance(err, (pyadc.ServiceUnavailable, pyadc.UnexpectedResponse)) and err.__cause__:
+                cause = err.__cause__
+                error_type += f"; cause={type(cause).__name__}"
+                if isinstance(cause, aiohttp.ClientResponseError):
+                    error_type += f"; HTTP {cause.status}"
+            LOGGER.warning(
+                "Alarm.com setup [%s]: %s failed%s after %.1fs (%s).",
+                self.flow_id, stage, detail, time.monotonic() - started, error_type,
+            )
+            raise
+        else:
+            LOGGER.info(
+                "Alarm.com setup [%s]: %s completed in %.1fs.",
+                self.flow_id, stage, time.monotonic() - started,
+            )
+
     async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
+        self, user_input: dict[str, Any] | None = None, *, setup_error: str | None = None
     ) -> ConfigFlowResult:
         """Gather configuration data when flow is initiated via the user interface."""
-        errors: dict[str, str] = {}
+        errors = {"base": setup_error} if setup_error else {}
 
         if user_input is not None:
             self.config = {
@@ -81,16 +132,26 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_MFA_TOKEN: user_input.get(CONF_MFA_TOKEN),
             }
 
-            LOGGER.debug("Logging in to Alarm.com...")
+            provider = (
+                self._existing_entry.data.get(CONF_PROVIDER, PROVIDER_ALARMCOM)
+                if self._existing_entry
+                else user_input.get(CONF_PROVIDER, PROVIDER_ALARMCOM)
+            )
+            if provider == PROVIDER_TELUS:
+                self.config[CONF_PROVIDER] = PROVIDER_TELUS
+
+            LOGGER.debug("Logging in to provider %s", provider)
 
             self.bridge = pyadc.AlarmBridge(
                 username=self.config[CONF_USERNAME],
                 password=self.config[CONF_PASSWORD],
                 mfa_token=self.config[CONF_MFA_TOKEN],
+                session_factory=lambda: async_create_clientsession(self.hass, connector_owner=False),
+                telus=provider == PROVIDER_TELUS,
             )
 
             try:
-                async with asyncio.timeout(60):
+                async with self._setup_stage("sign-in"):
                     await self.bridge.login()
             except pyadc.OtpRequired as exc:
                 LOGGER.debug("OTP code required. Moving to selection step.")
@@ -98,18 +159,11 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_otp_select_method()
             except pyadc.MustConfigureMfa:
                 return self.async_abort(reason="must_enable_2fa")
-            except (
-                TimeoutError,
-                aiohttp.ClientError,
-                pyadc.UnexpectedResponse,
-                pyadc.NotAuthorized,
-            ):
-                LOGGER.exception("User login failed to contact Alarm.com.")
+            except (TimeoutError, aiohttp.ClientError, pyadc.ServiceUnavailable, pyadc.UnexpectedResponse, pyadc.NotAuthorized):
                 errors["base"] = "cannot_connect"
             except pyadc.AuthenticationFailed:
-                errors["base"] = "invalid_auth"
+                errors["base"] = "telus_invalid_auth" if provider == PROVIDER_TELUS else "invalid_auth"
             except Exception:
-                LOGGER.exception("Got error while initializing Alarm.com.")
                 errors["base"] = "unknown"
             else:
                 return await self.async_step_final()
@@ -130,6 +184,19 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             }
         )
+
+        if self._existing_entry is None:
+            creds_schema = creds_schema.extend({
+                vol.Optional(CONF_PROVIDER, default=PROVIDER_ALARMCOM): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=PROVIDER_ALARMCOM, label="Alarm.com"),
+                            SelectOptionDict(value=PROVIDER_TELUS, label="TELUS SmartHome Security"),
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                )
+            })
 
         return self.async_show_form(
             step_id="user",
@@ -171,30 +238,27 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             selected_name = user_input[CONF_OTP_METHOD]
-            self.otp_method = getattr(pyadc.OtpType, selected_name.lower(), None)
+            self.otp_method = next((method for method in enabled_methods if method.name == selected_name), None)
 
-            if not self.otp_method:
+            if self.otp_method is None:
                 errors["base"] = "invalid_otp_method"
             else:
                 try:
                     if self.otp_method in (pyadc.OtpType.email, pyadc.OtpType.sms):
-                        LOGGER.debug(
-                            "Requesting OTP via %s...", self.otp_method.name
-                        )
-                        await self.bridge.auth_controller.request_otp(self.otp_method)
+                        async with self._setup_stage("verification code request"):
+                            await self.bridge.auth_controller.request_otp(self.otp_method)
 
                     return await self.async_step_otp_submit()
 
                 except (
                     TimeoutError,
                     aiohttp.ClientError,
+                    pyadc.ServiceUnavailable,
                     pyadc.UnexpectedResponse,
                     pyadc.NotAuthorized,
                 ):
-                    LOGGER.exception("Failed to request OTP.")
                     errors["base"] = "cannot_connect"
                 except Exception:
-                    LOGGER.exception("Unexpected error while requesting OTP.")
                     errors["base"] = "unknown"
 
         otp_method_schema = vol.Schema(
@@ -236,21 +300,23 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         can_resend = self.otp_method in (pyadc.OtpType.sms, pyadc.OtpType.email)
 
         if user_input is not None:
-            if not self.otp_method:
+            if self.otp_method is None:
                 return self.async_abort(reason="otp_method_lost")
 
             try:
                 # Resending is explicit and never submits a blank or old code.
                 # Authenticator apps generate their codes locally.
                 if can_resend and user_input.get("resend_code", False):
-                    await self.bridge.auth_controller.request_otp(self.otp_method)
+                    async with self._setup_stage("verification code resend"):
+                        await self.bridge.auth_controller.request_otp(self.otp_method)
                     resend_status = "A new code was requested. Enter the code when it arrives."
-                elif code := user_input.get(CONF_OTP):
-                    mfa_cookie = await self.bridge.auth_controller.submit_otp(
-                        method=self.otp_method,
-                        code=code,
-                        device_name=f"Home Assistant {self.hass.config.location_name}",
-                    )
+                elif code := (user_input.get(CONF_OTP) or "").strip():
+                    async with self._setup_stage("verification code validation"):
+                        mfa_cookie = await self.bridge.auth_controller.submit_otp(
+                            method=self.otp_method,
+                            code=code,
+                            device_name=f"Home Assistant {self.hass.config.location_name}",
+                        )
                     if mfa_cookie:
                         self.config[CONF_MFA_TOKEN] = mfa_cookie
                         return await self.async_step_final()
@@ -262,6 +328,7 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             except (
                 TimeoutError,
                 aiohttp.ClientError,
+                pyadc.ServiceUnavailable,
                 pyadc.UnexpectedResponse,
                 pyadc.NotAuthorized,
             ):
@@ -304,13 +371,27 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         """Create configuration entry using entered data."""
         # self.bridge is always set by this point - see async_step_otp_select_method.
         assert self.bridge is not None
-        await self.bridge.fetch_full_state()
+        try:
+            async with self._setup_stage("active system lookup"):
+                system = await self.bridge.fetch_active_system()
+                system_id = str(system.id)
+        except (
+            TimeoutError,
+            aiohttp.ClientError,
+            pyadc.UnexpectedResponse,
+            pyadc.ServiceUnavailable,
+            pyadc.AuthenticationException,
+        ):
+            return await self.async_step_user(setup_error="cannot_connect")
+        except Exception:
+            return await self.async_step_user(setup_error="unknown")
 
-        system_id = str(self.bridge.active_system.id)
+        if self._existing_entry and self._existing_entry.unique_id not in (None, system_id):
+            return self.async_abort(reason="wrong_account")
         await self.async_set_unique_id(system_id)
 
         self._config_title = (
-            f"{self.bridge.active_system.name} "
+            f"{system.name} "
             f"({self.bridge.auth_controller.user_email})"
         )
 
@@ -338,11 +419,19 @@ class ADCFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         # block a legitimate reauth.
         self._abort_if_unique_id_configured()
 
+        LOGGER.info("Alarm.com setup [%s]: active system found, creating configuration entry.", self.flow_id)
         return self.async_create_entry(
             title=self._config_title,
             data=self.config,
             options=CONF_OPTIONS_DEFAULT,
         )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Refresh credentials in place using the entry's current provider."""
+        self._existing_entry = self._get_reconfigure_entry()
+        return await self.async_step_user(user_input)
 
     async def async_step_reauth(
         self, user_input: dict[str, Any] | None = None
@@ -371,6 +460,8 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         """Initialize options flow."""
         self.options = dict(config_entry.options)
+        self._camera_entry = config_entry
+        self._eligible_mobile_cameras: dict[str, str] = {}
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -451,9 +542,28 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
         limit - the default of 15 seconds is a deliberate tradeoff, not a
         guarantee it's always safe to leave that low.
         """
+        session = getattr(getattr(self._camera_entry, "runtime_data", None), "camera_session", None)
+        if session is not None:
+            try:
+                cameras = await session.get_camera_list()
+            except Exception:
+                cameras = []
+            self._eligible_mobile_cameras = {
+                str(camera["id"]): f'{camera.get("description") or camera["id"]} ({camera["id"]})'
+                for camera in cameras
+                if is_vdb105_camera(camera) and camera.get("id") is not None
+            }
+        errors = {}
         if user_input is not None:
-            self.options.update(user_input)
-            return self.async_create_entry(title="", data=self.options)
+            chosen = user_input.get(CONF_CAMERA_MOBILE_LIVE_VIEW)
+            if chosen is not None and (
+                not isinstance(chosen, list)
+                or not set(chosen) <= self._eligible_mobile_cameras.keys()
+            ):
+                errors["base"] = "invalid_mobile_camera"
+            else:
+                self.options.update(user_input)
+                return self.async_create_entry(title="", data=self.options)
 
         schema = vol.Schema(
             {
@@ -476,6 +586,14 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
                     {"number": {"min": 1, "max": 60, "step": 1, "unit_of_measurement": "minutes"}}
                 ),
                 vol.Optional(
+                    CONF_CAMERA_ON_DEMAND,
+                    default=self.options.get(CONF_CAMERA_ON_DEMAND, False),
+                ): selector.selector({"boolean": {}}),
+                vol.Optional(
+                    CONF_IGNORE_MIXED_ANALYTICS,
+                    default=self.options.get(CONF_IGNORE_MIXED_ANALYTICS, False),
+                ): selector.selector({"boolean": {}}),
+                vol.Optional(
                     CONF_CAMERA_STREAM_TRANSPORT,
                     default=self.options.get(
                         CONF_CAMERA_STREAM_TRANSPORT,
@@ -497,8 +615,20 @@ class ADCOptionsFlowHandler(config_entries.OptionsFlow):
             }
         )
 
+        if self._eligible_mobile_cameras:
+            selected = self.options.get(CONF_CAMERA_MOBILE_LIVE_VIEW, [])
+            if not isinstance(selected, list):
+                selected = []
+            schema = schema.extend({
+                vol.Optional(
+                    CONF_CAMERA_MOBILE_LIVE_VIEW,
+                    default=[camera_id for camera_id in selected
+                             if camera_id in self._eligible_mobile_cameras],
+                ): cv.multi_select(self._eligible_mobile_cameras),
+            })
         return self.async_show_form(
             step_id="polling",
             data_schema=schema,
+            errors=errors,
             last_step=True,
         )

@@ -204,9 +204,13 @@ class BaseController(ABC, Generic[AdcResourceT]):
         # Bail now if we depend on another controller for API data.
         if self._api_data_provider:
             self._initialized = True
-            self._api_data_unsubscribe = await self._api_data_provider.subcontroller_data_subscribe(
-                [self.resource_type], self._refresh
-            )
+            try:
+                self._api_data_unsubscribe = await self._api_data_provider.subcontroller_data_subscribe(
+                    [self.resource_type], self._refresh
+                )
+            except BaseException:
+                self._initialized = False
+                raise
             return
 
         if target_device_ids is not None:
@@ -334,7 +338,14 @@ class BaseController(ABC, Generic[AdcResourceT]):
             else:
                 self._included_resources = response.included or []
 
-            # Send included resources to downstream controllers.
+            # Do not finish a catalog poll while its sensor or partition updates
+            # are still pending. Let every receiver run even if one fails.
+            async def deliver(receiver: Callable[..., Awaitable | None], resources: list[Resource]) -> None:
+                update = receiver(resources, fetch_started=fetch_started)
+                if update is not None:
+                    await update
+
+            updates: list[Awaitable[None]] = []
             for resource_type, callbacks in self._api_data_receivers.items():
                 included_resources = [
                     included_resource
@@ -342,13 +353,13 @@ class BaseController(ABC, Generic[AdcResourceT]):
                     if included_resource.type == resource_type
                 ]
                 if response.included is not None:
-                    for callback in callbacks:
-                        if iscoroutinefunction(callback):
-                            task = asyncio.create_task(callback(included_resources, fetch_started=fetch_started))
-                            self._background_tasks.add(task)
-                            task.add_done_callback(self._background_tasks.discard)
-                        else:
-                            callback(included_resources, fetch_started=fetch_started)
+                    updates.extend(deliver(callback, included_resources) for callback in callbacks)
+
+            if updates:
+                results = await asyncio.gather(*updates, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
 
             # Return normalized response data for current resource type.
             pre_fetched = [*(response.data if isinstance(response.data, list) else [response.data])]
@@ -362,7 +373,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
                 # Still present on the account, so it must not be unregistered below.
                 discovered_resource_ids.add(resource.id)
                 continue
-            if await self._register_or_update_resource(resource) is not None:
+            prepared_resource = self._prepare_refresh_resource(resource, fetch_started)
+            if await self._register_or_update_resource(prepared_resource) is not None:
                 discovered_resource_ids.update({resource.id})
 
         # Unregister devices that failed to be instantiated or (in the case of multi-device endpoints) appeared in
@@ -381,9 +393,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
             if count < self._missing_refreshes_before_removal:
                 self._missing_refreshes[missing_resource_id] = count
                 log.warning(
-                    "[%s] %s was missing from Alarm.com's response (%s of %s before it is removed).",
+                    "[%s] A resource was missing from Alarm.com's response (%s of %s before it is removed).",
                     self.resource_type.name,
-                    missing_resource_id,
                     count,
                     self._missing_refreshes_before_removal,
                 )
@@ -402,11 +413,14 @@ class BaseController(ABC, Generic[AdcResourceT]):
             return False
 
         log.debug(
-            "[%s] Keeping event state for %s; the refresh was requested before the event arrived.",
+            "[%s] Keeping event state; the refresh was requested before the event arrived.",
             self.resource_type.name,
-            resource_id,
         )
         return True
+
+    def _prepare_refresh_resource(self, resource: Resource, fetch_started: float | None) -> Resource:
+        """Allow a controller to qualify a newly fetched snapshot before publishing it."""
+        return resource
 
     def _keep_local_state(self, resource: Resource) -> bool:
         """
@@ -417,11 +431,14 @@ class BaseController(ABC, Generic[AdcResourceT]):
         """
         return False
 
-    def _request_reconcile(self, reason: str) -> None:
+    def _request_reconcile(self, reason: str, *, delay_s: float | None = None) -> None:
         """Ask the bridge to re-fetch device state shortly, so an assumed or possibly missed state gets checked."""
 
         if (request := getattr(self._bridge, "request_reconcile", None)) is not None:
-            request(reason)
+            if delay_s is None:
+                request(reason)
+            else:
+                request(reason, delay_s=delay_s)
 
     #############################
     # WEBSOCKET UPDATE HANDLERS #
@@ -502,25 +519,28 @@ class BaseController(ABC, Generic[AdcResourceT]):
 
         # log.debug(f"New API data subscriber for {resource_types} to {self.resource_type.name} controller.")
 
-        # Send data if dependent subscribes after fetch.
-        if len(self._included_resources) > 0:
-            for resource_type in resource_types:
-                resources = [
-                    included_resource
-                    for included_resource in self._included_resources
-                    if included_resource.type == resource_type
-                ]
-                if iscoroutinefunction(callback):
-                    task = asyncio.create_task(callback(resources))
-                    self._background_tasks.add(task)
-                    task.add_done_callback(self._background_tasks.discard)
-                else:
-                    callback(resources)
-
         def unsubscribe() -> None:
             """Unregister dependent controller."""
             for resource_type in resource_types:
                 self._api_data_receivers[resource_type].remove(callback)
+
+        try:
+            # Initial delivery is part of subscribing, including an empty catalog.
+            # Await it so dependent entities cannot be set up before their initial
+            # resources (or advertised-device fallbacks) have finished loading.
+            for resource_type in resource_types:
+                resources = [
+                    resource for resource in self._included_resources
+                    if resource.type == resource_type
+                ]
+                if iscoroutinefunction(callback):
+                    await callback(resources)
+                else:
+                    callback(resources)
+
+        except BaseException:
+            unsubscribe()
+            raise
 
         return unsubscribe
 
@@ -541,13 +561,9 @@ class BaseController(ABC, Generic[AdcResourceT]):
         try:
             new_adc_resource = self._resource_class(resource)
             new_adc_resource = await self._inject_attributes(new_adc_resource)
-        except Exception:
-            log.exception(
-                "[%s] Failed to instantiate %s, %s. Moving on...",
-                self.resource_type.name,
-                resource.type,
-                resource.id,
-            )
+        except Exception as error:
+            log.error("[%s] Failed to instantiate resource (%s); values omitted.",
+                      self.resource_type.name, type(error).__name__)
             return None
 
         # Check whether any underlying data has changed. We instantiate first (above) since we only
@@ -555,26 +571,24 @@ class BaseController(ABC, Generic[AdcResourceT]):
         if ((existing_adc_resource := self.get(resource.id)) is not None) and (
             existing_adc_resource.attributes == new_adc_resource.attributes
         ):
+            # Retain a fresh API snapshot even if its parsed values are unchanged.
+            # A pending contact pulse uses raw-resource identity to avoid overriding
+            # a newer authoritative snapshot. Do not emit redundant state events.
+            self._resources[resource.id] = new_adc_resource
             return resource.id
 
         try:
             self._has_no_devices = False
             self._resources.update({resource.id: new_adc_resource})
-        except Exception:
-            log.exception(
-                "[%s] Failed to instantiate %s, %s. Moving on...",
-                self.resource_type.name,
-                resource.type,
-                resource.id,
-            )
+        except Exception as error:
+            log.error("[%s] Failed to instantiate resource (%s); values omitted.",
+                      self.resource_type.name, type(error).__name__)
             return None
 
         if existing_adc_resource:
             log.debug(
-                "[%s] Updated %s %s.",
+                "[%s] Updated resource.",
                 self.resource_type.name,
-                resource.id,
-                getattr(new_adc_resource.attributes, "description", ""),
             )
             self._bridge.events.publish(
                 ResourceEventMessage(
@@ -585,10 +599,8 @@ class BaseController(ABC, Generic[AdcResourceT]):
             )
         else:
             log.debug(
-                "[%s] Registered %s %s.",
+                "[%s] Registered resource.",
                 self.resource_type.name,
-                resource.id,
-                getattr(new_adc_resource.attributes, "description", ""),
             )
             self._bridge.events.publish(
                 ResourceEventMessage(
@@ -603,7 +615,7 @@ class BaseController(ABC, Generic[AdcResourceT]):
     async def _unregister_resource(self, resource_id: str) -> None:
         """Remove resource from registry and notify subscribers."""
 
-        log.debug("[%s] Unregistering %s...", self.resource_type.name, resource_id)
+        log.debug("[%s] Unregistering resource.", self.resource_type.name)
 
         resource = self._resources.pop(resource_id, None)
 

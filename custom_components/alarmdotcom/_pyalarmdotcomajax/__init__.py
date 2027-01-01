@@ -9,7 +9,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 from urllib.parse import urlencode
@@ -19,9 +19,10 @@ import humps
 from _pyalarmdotcomajax._version import __version__
 from _pyalarmdotcomajax.access import DeviceAccessManager
 from _pyalarmdotcomajax.const import (
-    API_URL_BASE,
+    LOGIN_READ_TIMEOUT_S,
     REQUEST_RETRY_LIMIT,
     SUBMIT_RETRY_LIMIT,
+    TELUS_URL_BASE,
     URL_BASE,
     ResponseTypes,
 )
@@ -45,11 +46,13 @@ from _pyalarmdotcomajax.controllers.locks import LockController
 from _pyalarmdotcomajax.controllers.partitions import PartitionController
 from _pyalarmdotcomajax.controllers.sensors import SensorController
 from _pyalarmdotcomajax.controllers.systems import SystemController
+from _pyalarmdotcomajax.controllers.temperature_sensors import RemoteTemperatureSensorController
 from _pyalarmdotcomajax.controllers.thermostats import ThermostatController
 from _pyalarmdotcomajax.controllers.trouble_conditions import TroubleConditionController
 from _pyalarmdotcomajax.controllers.users import (
     AvailableSystemsController,
 )
+from _pyalarmdotcomajax.controllers.water_meter import WaterMeterController
 from _pyalarmdotcomajax.controllers.water_sensors import WaterSensorController
 from _pyalarmdotcomajax.controllers.water_valve import WaterValveController
 from _pyalarmdotcomajax.events import (
@@ -63,6 +66,7 @@ from _pyalarmdotcomajax.exceptions import (
     AlarmdotcomException,
     AuthenticationException,
     AuthenticationFailed,
+    CommandRejected,
     MustConfigureMfa,
     NotAuthorized,
     NotInitialized,
@@ -86,11 +90,13 @@ from _pyalarmdotcomajax.models import (
     light,
     lock,
     partition,
+    remote_temperature_sensor,
     sensor,
     system,
     thermostat,
     trouble_condition,
     user,
+    water_meter,
     water_sensor,
     water_valve,
 )
@@ -109,6 +115,8 @@ from _pyalarmdotcomajax.models.jsonapi import (
     SuccessDocument,
 )
 from _pyalarmdotcomajax.websocket.client import (
+    WS_CONNECT_TIMEOUT_S,
+    WS_UPGRADE_READ_TIMEOUT_S,
     ConnectionEvent,
     WebSocketClient,
     WebSocketState,
@@ -122,6 +130,7 @@ if TYPE_CHECKING:
 __all__: tuple[str, ...] = (  # noqa: RUF022
     # exceptions
     "AlarmdotcomException",
+    "CommandRejected",
     "UnsupportedOperation",
     "UnknownDevice",
     "AuthenticationFailed",
@@ -159,21 +168,48 @@ __all__: tuple[str, ...] = (  # noqa: RUF022
     "thermostat",
     "trouble_condition",
     "user",
+    "water_meter",
     "water_sensor",
+    "remote_temperature_sensor",
     "water_valve",
     # controllers
-    "AdcControllerT",
+    "RemoteTemperatureSensorController",    "AdcControllerT",
 )
 T = TypeVar("T", bound=JsonApiBaseElement)
 
 log = logging.getLogger(__name__)
+
+# Identity lookup gets one overall budget across its attempts (issue #157): Alarm.com sometimes answers it after
+# tens of seconds, and the original library waits with no limit. The first attempt keeps some budget for a retry.
+IDENTITY_LOOKUP_BUDGET_S = 90
+IDENTITY_FIRST_ATTEMPT_S = 60
+# A retry with less time left than this cannot realistically get an answer.
+IDENTITY_MIN_RETRY_S = 5
+
+
+
+def _command_rejection_reason(errors: list[Any]) -> str | None:
+    """Classify a command rejection from its error text without keeping the text."""
+
+    text = " ".join(f"{getattr(e, 'title', '') or ''} {getattr(e, 'detail', '') or ''}" for e in errors).lower()
+    if any(phrase in text for phrase in ("uncleared issues", "acknowledge", "clear the issues", "clear system issues")):
+        return "uncleared_issues"
+    if any(phrase in text for phrase in ("open zone", "zone is open", "door is open", "window is open", "sensor is open")):
+        return "open_zone"
+    return None
+
+
+# pyalarmdotcomajax 0.5.13 (pinned by upstream v3.0.15) joins a base URL that
+# already ends in a slash with a path that starts with one.
+_UPSTREAM_IDENTITY_URL = f"{URL_BASE}/web/api/identities/"
 
 # Set while a login is running. Requests made by the login itself must not try to repair the session: the repair
 # would log in again from inside the login, and under _login_lock it waits on the lock it already holds.
 _LOGIN_IN_PROGRESS: contextvars.ContextVar[bool] = contextvars.ContextVar("adc_login_in_progress", default=False)
 
 # A login that has not finished in this long is abandoned, so a stalled Alarm.com cannot hold _login_lock forever.
-LOGIN_REPAIR_TIMEOUT_S = 60
+# Must outlast a full sign-in, including the identity lookup budget (issue #157).
+LOGIN_REPAIR_TIMEOUT_S = 240
 
 # After a failed session repair, no further login is attempted until this backoff passes; it doubles on each failure.
 # A wrong password, a changed password or a locked account would otherwise be retried by every waiting request and
@@ -200,12 +236,18 @@ class AlarmBridge:
         username: str | None = None,
         password: str | None = None,
         mfa_token: str | None = None,
+        *,
+        session_factory: Callable[[], aiohttp.ClientSession] | None = None,
+        telus: bool = False,
     ) -> None:
         """Initialize alarm bridge."""
 
         # We allow username and password to be set after initialization so that we can use an instantiated
         # (but not initialized) AlarmBridge to populate the adc cli command list.
 
+        self.telus = telus
+        self.base_url = TELUS_URL_BASE if telus else URL_BASE
+        self.api_url = self.base_url + "web/api/"
         self._initialized = False
         self.device_access = DeviceAccessManager(self)
 
@@ -217,6 +259,7 @@ class AlarmBridge:
         self._reconcile_requested = False
 
         # Session
+        self._session_factory = session_factory
         self._websession: aiohttp.ClientSession | None = None
         self.ajax_key: str | None = None
 
@@ -237,6 +280,13 @@ class AlarmBridge:
         self._auth_controller = AuthenticationController(
             self, username, password, mfa_token
         )
+        self.last_successful_refresh: datetime | None = None
+        self.session_repair_attempts = 0
+        self.last_session_repair: datetime | None = None
+        self.last_refresh_errors = 0
+        self.has_completed_refresh = False
+        self.reconcile_failures = 0
+        self.last_successful_reconcile: datetime | None = None
         self._ws_controller = WebSocketClient(self)
 
         # Meta Resource Controllers
@@ -254,10 +304,12 @@ class AlarmBridge:
         self._partitions = PartitionController(self, self._device_catalogs)
         self._sensors = SensorController(self, self._device_catalogs)
         self._thermostats = ThermostatController(self, self._device_catalogs)
+        self._remote_temperature_sensors = RemoteTemperatureSensorController(self, self._device_catalogs)
         self._water_sensors = WaterSensorController(self, self._device_catalogs)
         # Some catalogs omit valve resources even though system relationships advertise them.
         # Fetch only the discovered valve IDs directly, as for image sensors (#178).
         self._water_valves = WaterValveController(self)
+        self._water_meters = WaterMeterController(self)
 
         self._image_sensors = ImageSensorController(self)
         self._image_sensor_images = ImageSensorImageController(self)
@@ -287,7 +339,7 @@ class AlarmBridge:
         """Check if we are still logged in. Also functions as keep alive signal."""
 
         try:
-            url = f"{URL_BASE[:-1]}{self.auth_controller.keep_alive_url}?"
+            url = f"{self.base_url[:-1]}{self.auth_controller.keep_alive_url}?"
             f"timestamp={round(datetime.now().timestamp())}"
         except IndexError as err:
             # User has yet to log in.
@@ -358,6 +410,8 @@ class AlarmBridge:
             if time.monotonic() < self._login_retry_at:
                 raise self._repeat_login_failure()
 
+            self.session_repair_attempts += 1
+            self.last_session_repair = datetime.now(UTC)
             log.info("Attempting to repair session.")
             token = _LOGIN_IN_PROGRESS.set(True)
             try:
@@ -472,14 +526,19 @@ class AlarmBridge:
             [("ids[]", device_id) for device_id in sorted(light_ids)]
         )
 
-    async def fetch_full_state(self) -> None:
-        """Fetch full state from alarm.com."""
-
-        # 1. Initialize system and device catalog controllers first
+    async def fetch_active_system(self) -> System:
+        """Identify the selected system without loading its devices."""
         await self._available_device_catalogs.initialize()
         if not self._available_device_catalogs.active_system_id:
             raise AuthenticationFailed("No active system found.")
         await self._systems.initialize()
+        return self.active_system
+
+    async def fetch_full_state(self) -> None:
+        """Fetch full state from alarm.com."""
+        await self.fetch_active_system()
+
+        # Initialize the device catalog and partition controllers using the selected catalog ID.
         await self._device_catalogs.initialize(
             [self._available_device_catalogs.active_system_id]
         )
@@ -504,7 +563,20 @@ class AlarmBridge:
                                     type(controller), []
                                 ).append(resource_identifier.id)
 
-        log.debug("Discovered device IDs by type: %s", device_ids_by_type)
+        # Water detectors may be advertised by either inventory source.
+        # Preserve catalog-only devices while allowing a direct read when the
+        # system advertises one omitted from the catalog's included data.
+        water_ids = set(device_ids_by_type.get(type(self._water_sensors), []))
+        for catalog in self._device_catalogs.items:
+            for relationship in (catalog.api_resource.relationships or {}).values():
+                water_ids.update(item.id for item in relationship.data_list if item.type == ResourceType.WATER_SENSOR)
+        water_ids.update(
+            item.id for item in self._device_catalogs._included_resources  # noqa: SLF001
+            if item.type == ResourceType.WATER_SENSOR
+        )
+        device_ids_by_type[type(self._water_sensors)] = sorted(water_ids)
+
+        log.debug("Discovered device counts by type: %s", {kind: len(ids) for kind, ids in device_ids_by_type.items()})
 
         # 3. Initialize device controllers with discovered device IDs (or empty list)
         init_tasks = []
@@ -600,8 +672,8 @@ class AlarmBridge:
                     )
                     await self._lights._refresh(pre_fetched=light_resources)  # noqa: SLF001
                     log.info("ID-scoped light discovery registered %d lights.", len(self._lights.items))
-                except Exception:
-                    log.exception("ID-scoped light discovery failed.")
+                except Exception as error:
+                    log.warning("ID-scoped light discovery failed (%s).", type(error).__name__)
             else:
                 # Preserve unscoped discovery for accounts where it works.
                 # Some providers return HTTP 423, which is nonfatal.
@@ -640,6 +712,10 @@ class AlarmBridge:
             return
 
         results = await asyncio.gather(*refresh_tasks, return_exceptions=True)
+        self.last_refresh_errors = sum(isinstance(result, Exception) for result in results)
+        self.has_completed_refresh = True
+        if not self.last_refresh_errors:
+            self.last_successful_refresh = datetime.now(UTC)
 
         # One controller failing must not stop the others, but an authentication failure has to reach the
         # caller: it is how the hub learns that the session cannot be repaired and reauthentication is needed.
@@ -650,9 +726,9 @@ class AlarmBridge:
             if isinstance(result, AuthenticationException) and not isinstance(result, NotAuthorized):
                 raise result
             if isinstance(result, NotAuthorized):
-                log.debug("A controller refresh was refused by Alarm.com (not a login problem): %s", result)
+                log.debug("A controller refresh was refused by Alarm.com (not a login problem).")
             elif isinstance(result, Exception):
-                log.debug("A controller refresh failed: %r", result)
+                log.warning("An Alarm.com controller refresh failed (%s); device data may be stale.", type(result).__name__)
 
 
     def request_reconcile(self, reason: str, delay_s: float = RECONCILE_DELAY_S) -> None:
@@ -688,10 +764,14 @@ class AlarmBridge:
 
             try:
                 await self._device_catalogs._refresh()  # noqa: SLF001
-            except Exception:
-                # The periodic full refresh is the backstop; a failed reconcile must not take anything down.
-                log.debug("Reconcile failed (%s).", reason, exc_info=True)
-                return
+                self.last_successful_reconcile = datetime.now(UTC)
+            except Exception as err:
+                # Do not log response bodies or account identifiers.
+                self.reconcile_failures += 1
+                log.warning("Alarm.com device reconciliation failed (%s); device data may be stale.", type(err).__name__)
+                # Preserve any new request queued during this failed fetch.
+                if not self._reconcile_requested:
+                    return
 
     async def start_event_monitoring(
         self, ws_status_callback: EventBrokerCallbackT | None = None
@@ -786,6 +866,11 @@ class AlarmBridge:
         return self._systems
 
     @property
+    def remote_temperature_sensors(self) -> RemoteTemperatureSensorController:
+        """Get the read-only remote temperature sensor controller."""
+        return self._remote_temperature_sensors
+
+    @property
     def thermostats(self) -> ThermostatController:
         """Get the thermostats controller."""
         return self._thermostats
@@ -804,6 +889,11 @@ class AlarmBridge:
     def water_valves(self) -> WaterValveController:
         """Get the water valves controller."""
         return self._water_valves
+
+    @property
+    def water_meters(self) -> WaterMeterController:
+        """Get the water meters controller."""
+        return self._water_meters
 
     @property
     def auth_controller(self) -> AuthenticationController:
@@ -835,9 +925,12 @@ class AlarmBridge:
     def get_controller(self, resource_id: str) -> BaseController:
         """Get the resource controller for a given resource."""
 
+        # Prefer the managed device if a water meter shares its raw ID.
         for controller in self.resource_controllers:
-            if resource_id in controller:
+            if controller is not self._water_meters and resource_id in controller:
                 return controller
+        if resource_id in self._water_meters:
+            return self._water_meters
 
         raise UnknownDevice(f"Couldn't find controller for: {resource_id}")
 
@@ -864,12 +957,17 @@ class AlarmBridge:
     def resources(self) -> dict[str, AdcResource]:
         """Get ADC resources across all controllers."""
 
-        return {
+        # Preserve legacy raw-ID lookup for valves and other managed devices.
+        # Water meters remain individually accessible through water_meters.
+        resources = {meter.id: meter for meter in self._water_meters}
+        resources.update({
             resource.id: resource
             for controller in self.resource_controllers
+            if controller is not self._water_meters
             for resource in controller.items
             if isinstance(resource, AdcResource)
-        }
+        })
+        return resources
 
     @property
     def managed_devices(
@@ -911,14 +1009,21 @@ class AlarmBridge:
     async def close(self) -> None:
         """Close connection and cleanup."""
 
-        self._ws_controller.stop()
+        await self._ws_controller.async_stop()
+        self._partitions.cancel_state_rechecks()
 
-        if self._reconcile_task is not None and not self._reconcile_task.done():
+        if self._reconcile_task is not None and self._reconcile_task is not asyncio.current_task():
             self._reconcile_task.cancel()
+            await asyncio.gather(self._reconcile_task, return_exceptions=True)
         self._reconcile_task = None
+        await self.events.async_stop()
 
         if self._websession:
-            await self._websession.close()
+            if self._session_factory is None:
+                await self._websession.close()
+            else:
+                # Factory sessions borrow the host connector.
+                self._websession.detach()
         self._websession = None
         self._initialized = False
         log.info("Connection to alarm.com closed.")
@@ -941,11 +1046,11 @@ class AlarmBridge:
 
         kwargs["headers"].update(
             {
-                "User-Agent": (
+                "User-Agent": f"ha-alarmdotcom/{__version__}" if not self.telus else (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
                 ),
-                "Referrer": "https://www.alarm.com/web/system/home",
+                "Referer": kwargs["headers"].get("Referer", f"{self.base_url}web/system/home"),
                 "Connection": "keep-alive",
             }
         )
@@ -966,6 +1071,8 @@ class AlarmBridge:
         accept_types: ResponseTypes = ResponseTypes.JSONAPI,
         *,
         use_ajax_key: bool = True,
+        use_default_headers: bool = True,
+        use_mfa_cookie: bool = True,
         **kwargs: Any,
     ) -> AsyncIterator[aiohttp.ClientResponse]:
         """
@@ -976,16 +1083,17 @@ class AlarmBridge:
 
         if self._websession is None:
             log.debug("Creating new websession.")
-            self._websession = aiohttp.ClientSession()
+            self._websession = (self._session_factory or aiohttp.ClientSession)()
 
-        if self._auth_controller.mfa_cookie:
+        if use_mfa_cookie and self._auth_controller.mfa_cookie and str(url).startswith(self.base_url):
             kwargs.setdefault("cookies", {}).update(
                 {MFA_COOKIE_KEY: self._auth_controller.mfa_cookie}
             )
 
-        kwargs = self.build_request_headers(
-            accept_types=accept_types, use_ajax_key=use_ajax_key, **kwargs
-        )
+        if use_default_headers:
+            kwargs = self.build_request_headers(
+                accept_types=accept_types, use_ajax_key=use_ajax_key, **kwargs
+            )
 
         async with self._websession.request(method, url, **kwargs) as resp:
             # Update anti-forgery cookie.
@@ -1063,8 +1171,23 @@ class AlarmBridge:
 
         # Don't generate/use GET/POST request headers. WebSocket connection uses token in place of cookies, etc.
 
-        async with self._websession.ws_connect(url, **kwargs) as res:
-            yield res
+        if self._websession.closed or self._websession.connector is None:
+            raise NotInitialized("Cannot initiate WebSocket connection with a closed session.")
+        # Isolate HTTP phase budgets without changing concurrent REST requests.
+        socket_session = aiohttp.ClientSession(
+            connector=self._websession.connector, connector_owner=False,
+            cookie_jar=self._websession.cookie_jar, headers=self._websession.headers,
+            auth=self._websession.auth, trust_env=self._websession.trust_env,
+            timeout=aiohttp.ClientTimeout(
+                total=None, connect=WS_CONNECT_TIMEOUT_S,
+                sock_connect=WS_CONNECT_TIMEOUT_S, sock_read=WS_UPGRADE_READ_TIMEOUT_S,
+            ),
+        )
+        try:
+            async with socket_session.ws_connect(url, **kwargs) as res:
+                yield res
+        finally:
+            socket_session.detach()
 
     @overload
     async def request(
@@ -1119,10 +1242,22 @@ class AlarmBridge:
             async with self.create_request(
                 method, url, accept_types, use_ajax_key=True, **kwargs
             ) as raw_resp:
+                # Login reads can receive HTML errors instead of an API document.
+                # Surface temporary HTTP errors so the bounded GET can retry.
+                if _LOGIN_IN_PROGRESS.get() and method.lower() == "get" and (
+                    raw_resp.status >= 500
+                    or raw_resp.status == 408
+                    or (raw_resp.status == 404 and url == _UPSTREAM_IDENTITY_URL)
+                ):
+                    raw_resp.raise_for_status()
+
                 # Color PUTs can confirm with 204 and no document. Errors still
                 # follow the normal status/schema checks and session-repair path.
                 if method.lower() == "put" and raw_resp.status == 204:
                     return success_response_class.from_dict({"data": None})
+
+                device_command = method.lower() == "post" and "/devices/" in url
+                declined = device_command and raw_resp.status == 422
 
                 # Load the response as JSON:API object.
 
@@ -1135,12 +1270,14 @@ class AlarmBridge:
                     response = success_response_class.from_json(response_text)
                 except json.JSONDecodeError:
                     # Triggered when the response is not valid JSON.
+                    if declined:
+                        raise CommandRejected([422]) from None
                     raise UnexpectedResponse("Response was not valid JSON.") from None
                 except (ValueError, MissingField):
                     # Triggered when discriminator resolution fails or if field is missing in response.
                     pass
 
-                if isinstance(response, success_response_class):
+                if isinstance(response, success_response_class) and not declined:
                     if light_discovery_system_id is not None and log.isEnabledFor(logging.DEBUG):
                         try:
                             summary = summarize_light_discovery(
@@ -1156,6 +1293,8 @@ class AlarmBridge:
                 try:
                     response = FailureDocument.from_json(await raw_resp.text())
                 except (ValueError, MissingField):
+                    if declined:
+                        raise CommandRejected([422]) from None
                     log.warning("Failed to parse response as FailureDocument.")
                     raise UnexpectedResponse(
                         "Response did not match requested schema definition."
@@ -1171,10 +1310,14 @@ class AlarmBridge:
                 ):
                     # Retrieve errors from errors dict object.
                     error_codes = [
-                        int(error.code)
+                        int(code)
                         for error in response.errors
-                        if error.code is not None
+                        if (code := str(error.code)).isascii() and code.isdecimal() and len(code) == 3
                     ]
+                    if 422 not in error_codes and (
+                        declined or (device_command and any(error.status == "422" for error in response.errors))
+                    ):
+                        error_codes.append(422)
 
                     # 406: Not Authorized For Ember, 423: Processing Error
                     if any(x in error_codes for x in [406, 423]):
@@ -1202,6 +1345,11 @@ class AlarmBridge:
                             f"Two factor authentication required.\nMethod: {method}\nStatus Codes: "
                             f"{error_codes}"
                         )
+
+                    # 422 on a device command: Alarm.com declined it (e.g. not ready to arm). Keep only a coarse,
+                    # safe category of the reason; titles and details can name zones, devices or the account.
+                    if 422 in error_codes and device_command:
+                        raise CommandRejected(error_codes, _command_rejection_reason(response.errors))
 
                     # 422: Wrong Two Factor Authentication Code
                     if 422 in error_codes:
@@ -1251,8 +1399,7 @@ class AlarmBridge:
         # Format path for appropriate resource type & pluralize.
         if isinstance(path, ResourceType):
             path = humps.camelize(path.value) + "s"
-        else:
-            path.rstrip("/")
+        # String paths are passed verbatim, including the identity endpoint slash.
 
         if isinstance(id, set) and len(id) == 1:
             id = id.pop()
@@ -1266,7 +1413,7 @@ class AlarmBridge:
             # Explode IDs if id is a list.
             path += "?" + "&".join([f"ids[]={n}" for n in id])
 
-        return f"{API_URL_BASE}{path}"
+        return f"{self.api_url}{path}"
 
     @overload
     async def get(
@@ -1329,32 +1476,85 @@ class AlarmBridge:
 
         """
 
-        path = self._generate_request_url(path, id)
+        url = self._generate_request_url(path, id)
+        login_read = _LOGIN_IN_PROGRESS.get()
+        identity_lookup = login_read and path == "identities/" and id is None
+        # The legacy identity URL and header workaround belongs to Alarm.com.
+        # TELUS has its own authenticated session and must retain its provider
+        # URL and normal headers, including during session-repair logins.
+        upstream_identity_lookup = identity_lookup and not self.telus
+        if upstream_identity_lookup:
+            url = _UPSTREAM_IDENTITY_URL
+        retry_limit = 1 if login_read else REQUEST_RETRY_LIMIT
 
         retries = 0
         while True:
-            try:
-                return await self.request(
-                    method="get",
-                    url=path,
-                    accept_types=ResponseTypes.JSON
-                    if mini_response
-                    else ResponseTypes.JSONAPI,
-                    success_response_class=AdcMiniSuccessResponse
-                    if mini_response
-                    else (
-                        AdcSuccessDocumentSingle
-                        if isinstance(id, str)
-                        else AdcSuccessDocumentMulti
-                    ),
+            request_options = kwargs
+            if upstream_identity_lookup and retries == 0:
+                headers = {
+                    "Accept": "application/vnd.api+json",
+                    "User-Agent": "pyalarmdotcomajax/0.5.13",
+                    "Referrer": "https://www.alarm.com/web/system/home",
+                }
+                if self.ajax_key:
+                    headers["ajaxrequestuniquekey"] = self.ajax_key
+                request_options = {
                     **kwargs,
-                )
+                    "headers": headers,
+                    "use_default_headers": False,
+                    "use_mfa_cookie": False,
+                }
+            started = time.monotonic() if identity_lookup else 0.0
+            if identity_lookup:
+                if retries == 0:
+                    identity_deadline = started + IDENTITY_LOOKUP_BUDGET_S
+                    attempt_timeout: float | None = IDENTITY_FIRST_ATTEMPT_S
+                else:
+                    attempt_timeout = identity_deadline - started
+            else:
+                attempt_timeout = LOGIN_READ_TIMEOUT_S if login_read else None
+            try:
+                async with asyncio.timeout(attempt_timeout):
+                    return await self.request(
+                        method="get",
+                        url=url,
+                        accept_types=ResponseTypes.JSON
+                        if mini_response
+                        else ResponseTypes.JSONAPI,
+                        success_response_class=AdcMiniSuccessResponse
+                        if mini_response
+                        else (
+                            AdcSuccessDocumentSingle
+                            if isinstance(id, str)
+                            else AdcSuccessDocumentMulti
+                        ),
+                        **request_options,
+                    )
 
             except (TimeoutError, aiohttp.ClientResponseError, aiohttp.ClientConnectionError) as e:
-                if retries == REQUEST_RETRY_LIMIT:
+                if identity_lookup:
+                    log.debug(
+                        "Alarm.com identity lookup attempt %s failed after %.2fs (%s, HTTP status %s).",
+                        retries + 1,
+                        time.monotonic() - started,
+                        type(e).__name__,
+                        getattr(e, "status", None),
+                    )
+                if login_read and isinstance(e, aiohttp.ClientResponseError):
+                    can_retry = (
+                        e.status >= 500 or e.status == 408 or (e.status == 404 and identity_lookup)
+                    )
+                    if not can_retry:
+                        raise
+                if retries == retry_limit or (
+                    identity_lookup and identity_deadline - time.monotonic() < IDENTITY_MIN_RETRY_S
+                ):
                     raise ServiceUnavailable from e
                 retries += 1
-                continue
+                if identity_lookup:
+                    url = self._generate_request_url(path, id)
+                if login_read:
+                    log.debug("Retrying Alarm.com sign-in read (%s).", type(e).__name__)
 
     async def post(
         self,
