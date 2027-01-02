@@ -1,6 +1,10 @@
 {
   "domain": "ha_carrier",
   "name": "Carrier Infinity",
+  "categories": [
+    "climate.thermostats_heating",
+    "climate.heat_pumps_air_conditioning"
+  ],
   "codeowners": [
     "@dahlb"
   ],
@@ -15,7 +19,7 @@
   ],
   "quality_scale": "platinum",
   "requirements": [
-    "carrier-api==3.12.4"
+    "carrier-api==3.19.2"
   ],
-  "version": "3.3.2"
+  "version": "3.7.8"
 }
