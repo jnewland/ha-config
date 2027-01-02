@@ -65,6 +65,24 @@
     }
   },
   "entity": {
+    "climate": {
+      "thermostat": {
+        "name": "{zone_name}",
+        "state_attributes": {
+          "preset_mode": {
+            "state": {
+              "home": "Home",
+              "away": "Away",
+              "sleep": "Sleep",
+              "wake": "Wake",
+              "manual": "Manual",
+              "vacation": "Vacation",
+              "resume": "Resume"
+            }
+          }
+        }
+      }
+    },
     "binary_sensor": {
       "online": {
         "name": "Online"
@@ -74,6 +92,9 @@
       },
       "humidifier_running": {
         "name": "Humidifier Running"
+      },
+      "burner": {
+        "name": "Burner"
       },
       "indoor_unit_lockout": {
         "name": "Indoor Unit Lockout"
@@ -106,6 +127,9 @@
       "uv_lamp_remaining": {
         "name": "UV Lamp Remaining"
       },
+      "ventilator_remaining": {
+        "name": "Ventilator Remaining"
+      },
       "airflow": {
         "name": "Airflow"
       },
@@ -123,6 +147,9 @@
       },
       "idu_var": {
         "name": "IDU Var"
+      },
+      "electric_heat_stage": {
+        "name": "Electric Heat Stage"
       },
       "energy_year_to_date": {
         "name": "{metric} Energy Year to Date"
@@ -151,6 +178,9 @@
       "blower_speed": {
         "name": "Blower Speed"
       },
+      "compressor_speed": {
+        "name": "Compressor Speed"
+      },
       "outdoor_fan_speed": {
         "name": "Outdoor Fan Speed"
       },
@@ -171,6 +201,27 @@
       },
       "line_voltage": {
         "name": "Line Voltage"
+      },
+      "line_current": {
+        "name": "Line Current"
+      },
+      "discharge_pressure": {
+        "name": "Discharge Pressure"
+      },
+      "discharge_superheat": {
+        "name": "Discharge Superheat"
+      },
+      "expansion_valve_position": {
+        "name": "Expansion Valve Position"
+      },
+      "dc_bus_voltage": {
+        "name": "DC Bus Voltage"
+      },
+      "inverter_temperature": {
+        "name": "Inverter Temperature"
+      },
+      "outdoor_unit_mode": {
+        "name": "Outdoor Unit Mode"
       },
       "zone_damper_position": {
         "name": "{zone_name} Damper Position"
